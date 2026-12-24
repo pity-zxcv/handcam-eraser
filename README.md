@@ -4,6 +4,10 @@ An OBS Studio filter that makes **your hand and arm see-through, or removes them
 
 [日本語](README.ja.md)
 
+![Camera, hand at 45 % and hand at 0 %, side by side](https://raw.githubusercontent.com/pity-zxcv/handcam-eraser/main/docs/demo.webp)
+
+Real Valorant play. Left: the camera. Middle: hand and arm at 45 %. Right: 0 %. [Watch the 16 s video (60 fps, no sound)](https://github.com/pity-zxcv/handcam-eraser/releases/download/v3.1.0/handcam-eraser-demo.mp4)
+
 - **Hand and arm opacity from 0 to 100 %**, set separately (0 % removes them)
 - Optional arrow and trail that show the mouse motion, starting at the sensor. Sliders set where the sensor is
 - One OBS filter. No Python and no AI model to install
@@ -45,6 +49,10 @@ The picture is later than the game by the delay of your camera, often around 40 
 | 66 ms | Most accurate, including lifts |
 
 ## Hand opacity
+
+![The same moment with the camera, 45 % and 0 %](https://raw.githubusercontent.com/pity-zxcv/handcam-eraser/main/docs/comparison.png)
+
+The white dot is the sensor, the arrow shows direction and speed, and the line is the path just travelled. Recorded with "arrow and trail" at 150 % length and 33 ms extra wait.
 
 | Opacity | Look |
 |---|---|
@@ -122,4 +130,4 @@ The zip appears in `.build\dist`. The first run builds OpenCV and takes several 
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).
+GPL-3.0-or-later. See [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md). The mouse pad artwork visible in the demo pictures and video belongs to its artist and is not covered by this license.

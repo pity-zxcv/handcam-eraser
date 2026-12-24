@@ -15,7 +15,7 @@ jobs:
         shell: bash
         run: |
           bad=$(git ls-files | grep -iE '\.(hcp|calib|mkv|mp4|avi|npz|npy|bin|raw|shots)$' || true)
-          big=$(git ls-files -z | xargs -0 du -k | awk '$1 > 1024' || true)
+          big=$(git ls-files -z | xargs -0 du -k | awk '$1 > 3072' || true)
           if [ -n "$bad$big" ]; then echo "Remove these files: $bad $big"; exit 1; fi
       - uses: actions/cache@v4
         with:

@@ -4,6 +4,10 @@
 
 [English](README.md)
 
+![カメラの映像、手の濃さ 45%、0% の比較](https://raw.githubusercontent.com/pity-zxcv/handcam-eraser/main/docs/demo.webp)
+
+Valorant を実際にプレイしたときの映像です。左がカメラの映像、中央が手と腕の濃さ 45%、右が 0% です。[16秒の動画を見る（60 fps、音声なし）](https://github.com/pity-zxcv/handcam-eraser/releases/download/v3.1.0/handcam-eraser-demo.mp4)
+
 - **手と腕の濃さを 0〜100% で調整できます**（別々に設定可。0% で消えます）
 - センサーの位置から、マウスの動きを矢印と軌跡で表示できます。位置はスライダーで合わせられます
 - OBS のフィルターを1つ足すだけ。Python や AI モデルの用意は不要です
@@ -45,6 +49,10 @@
 | 66 ms | 持ち上げて運ぶ動きまでいちばん正確 |
 
 ## 手の濃さ
+
+![同じ瞬間のカメラの映像、45%、0% の比較](https://raw.githubusercontent.com/pity-zxcv/handcam-eraser/main/docs/comparison.png)
+
+白い点がセンサーの位置、矢印が動いている向きと速さ、線が直前の軌跡です。「矢印と軌跡」、長さ 150%、追加の待ち時間 33 ms で撮りました。
 
 | 濃さ | 見え方 |
 |---|---|
@@ -122,4 +130,4 @@ Visual Studio 2022 以降（C++ と CMake）と git を入れて、次を実行�
 
 ## ライセンス
 
-GPL-3.0-or-later。[LICENSE](LICENSE) と [THIRD_PARTY.md](THIRD_PARTY.md) をご覧ください。
+GPL-3.0-or-later。[LICENSE](LICENSE) と [THIRD_PARTY.md](THIRD_PARTY.md) をご覧ください。デモの画像と動画に映っているマウスパッドの絵は作者のもので、このライセンスの対象外です。
