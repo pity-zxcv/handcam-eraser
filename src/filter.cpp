@@ -23,7 +23,7 @@ using namespace hc;
 
 struct Tex { float ax, ay, th; uint32_t w, h; gs_texture_t *img, *sh; };
 struct Held { obs_source_frame *f; double t; };
-struct Dot { double t; V2 p; float v; };
+struct Dot { double t; V2 p; float v; bool gap; };
 struct Filter {
 	uint64_t frame_no = 0, placed_no = 0;
 	obs_source_t *ctx = nullptr; gs_effect_t *fx = nullptr;
@@ -32,7 +32,7 @@ struct Filter {
 	HANDLE map = nullptr, proc = nullptr, job = nullptr; uint8_t *mem = nullptr; double delay = 0; bool restart = false;
 	std::deque<Held> held; uint64_t last_ts = 0; double off = 0, launched = 0, logged = 0, refreshed = 0; bool have_off = false;
 	Estimate est{}; Pose pose; bool shown = false; double sure = 0, mark = -1e9; int sx = 0, sy = 45; uint64_t drawn = 0, blank = 0;
-	float hand = 0, arm = 0, vscale = 1; int vec = 0; float op = 0; double img_t = 0, tnow = 0; gs_texture_t *place = nullptr; gs_texrender_t *live = nullptr, *m1 = nullptr, *m2 = nullptr; std::deque<Dot> trail; V2 vel, tip, smear;
+	float hand = 0, arm = 0, vscale = 1; int vec = 0; float op = 0; double img_t = 0, tnow = 0; gs_texture_t *place = nullptr; struct Cross { int mode = 0; double x = 200, y = 200, w = 3, gap = 0, edge = 2, dot = 0; float a = 1; uint32_t rgb = 0xFFFFFF, rim = 0; } cross; double keep_s = .35; std::string skin_path; gs_texture_t *skin = nullptr; float skin_size = 1; gs_texrender_t *live = nullptr, *m1 = nullptr, *m2 = nullptr; std::deque<Dot> trail; V2 vel, tip, smear;
 	Head *head() { return (Head *)mem; }
 };
 static double now_s() { return os_gettime_ns() * 1e-9; }
@@ -91,9 +91,16 @@ static std::string profile_path(obs_data_t *s)
 	char *p = obs_module_config_path((o + ".hcp").c_str()); std::string r = p ? p : ""; bfree(p); std::error_code e; std::filesystem::create_directories(std::filesystem::u8path(r).parent_path(), e); return std::filesystem::absolute(std::filesystem::u8path(r), e).u8string();
 }
 static const char *f_name(void *) { return TR("Name"); }
-static void f_defaults(obs_data_t *s) { obs_data_set_default_int(s, "delay", 33); obs_data_set_default_string(s, "profile", "default"); obs_data_set_default_int(s, "vscale", 100); obs_data_set_default_int(s, "sy", 45); const int q[] = {0, 0, 480, 0, 480, 270, 0, 270}; for (int i = 0; i < 8; i++) { char k[8]; snprintf(k, sizeof k, "q%d", i); obs_data_set_default_int(s, k, q[i]); } }
+static void f_defaults(obs_data_t *s) { obs_data_set_default_int(s, "delay", 33); obs_data_set_default_string(s, "profile", "default"); obs_data_set_default_int(s, "vscale", 100); obs_data_set_default_int(s, "sy", 45); { const struct { const char *k; long long v; } c[] = {{"cross_x", 200}, {"cross_y", 200}, {"cross_w", 3}, {"cross_edge", 2}, {"cross_a", 100}, {"cross_rgb", 0xFFFFFFFF}, {"cross_rim", 0xFF000000}}; for (auto &x : c) obs_data_set_default_int(s, x.k, x.v); } obs_data_set_default_int(s, "trail_ms", 350); obs_data_set_default_int(s, "skin_size", 100); const int q[] = {0, 0, 480, 0, 480, 270, 0, 270}; for (int i = 0; i < 8; i++) { char k[8]; snprintf(k, sizeof k, "q%d", i); obs_data_set_default_int(s, k, q[i]); } }
+// A picture that is drawn instead of the mouse, front up.
+static void load_skin(Filter *f, const char *path)
+{
+	if (f->skin_path == path) return; f->skin_path = path; obs_enter_graphics(); gs_texture_destroy(f->skin); f->skin = *path ? gs_texture_create_from_file(path) : nullptr; obs_leave_graphics();
+	if (*path && !f->skin) LOG(LOG_WARNING, "cannot read the picture %s", path);
+}
 static void f_update(void *d, obs_data_t *s)
 {
+	{ auto *f = (Filter *)d; auto num = [s](const char *k, int hi) { return (double)std::clamp((int)obs_data_get_int(s, k), 0, hi); }; auto &c = f->cross; c.mode = (int)num("cross", 2); c.x = num("cross_x", 4000); c.y = num("cross_y", 4000); c.w = num("cross_w", 100); c.gap = num("cross_gap", 1000); c.edge = num("cross_edge", 50); c.dot = num("cross_dot", 200); c.a = (float)num("cross_a", 100) * .01f; c.rgb = (uint32_t)obs_data_get_int(s, "cross_rgb") & 0xFFFFFF; c.rim = (uint32_t)obs_data_get_int(s, "cross_rim") & 0xFFFFFF; f->keep_s = std::clamp((int)obs_data_get_int(s, "trail_ms"), 100, 5000) * .001; f->skin_size = std::clamp((int)obs_data_get_int(s, "skin_size"), 10, 400) * .01f; load_skin(f, obs_data_get_bool(s, "skin_on") ? obs_data_get_string(s, "skin") : ""); }
 	auto *f = (Filter *)d; f->delay = std::clamp((int)obs_data_get_int(s, "delay"), 0, 500) * .001; f->hand = (float)obs_data_get_int(s, "hand") * .01f; f->arm = (float)obs_data_get_int(s, "arm") * .01f; int sx = (int)obs_data_get_int(s, "sx"), sy = (int)obs_data_get_int(s, "sy"); if (!f->path.empty() && (sx != f->sx || sy != f->sy)) f->mark = now_s(); f->sx = sx; f->sy = sy; f->vec = (int)obs_data_get_int(s, "vec"); f->vscale = (float)obs_data_get_int(s, "vscale") * .01f; set_quad(f, s); std::string p = profile_path(s); if (p != f->path) { f->path = p; load_profile(f); f->restart = true; }
 }
 static void *f_create(obs_data_t *s, obs_source_t *ctx)
@@ -106,7 +113,7 @@ static void *f_create(obs_data_t *s, obs_source_t *ctx)
 }
 static void drop_held(Filter *f, obs_source_t *p) { for (auto &h : f->held) obs_source_release_frame(p, h.f); f->held.clear(); }
 static void f_remove(void *d, obs_source_t *p) { drop_held((Filter *)d, p); }
-static void f_destroy(void *d) { auto *f = (Filter *)d; if (f->mem) stop_tracker(f); if (f->job) CloseHandle(f->job); obs_enter_graphics(); free_gpu(f); gs_texture_destroy(f->place); gs_texrender_destroy(f->live); gs_texrender_destroy(f->m1); gs_texrender_destroy(f->m2); gs_effect_destroy(f->fx); obs_leave_graphics(); if (f->mem) UnmapViewOfFile(f->mem); if (f->map) CloseHandle(f->map); delete f; }
+static void f_destroy(void *d) { auto *f = (Filter *)d; if (f->mem) stop_tracker(f); if (f->job) CloseHandle(f->job); obs_enter_graphics(); free_gpu(f); gs_texture_destroy(f->place); gs_texture_destroy(f->skin); gs_texrender_destroy(f->live); gs_texrender_destroy(f->m1); gs_texrender_destroy(f->m2); gs_effect_destroy(f->fx); obs_leave_graphics(); if (f->mem) UnmapViewOfFile(f->mem); if (f->map) CloseHandle(f->map); delete f; }
 
 static void send_frame(Filter *f, const obs_source_frame *s, double t)
 {
@@ -131,10 +138,12 @@ static obs_source_frame *f_video(void *d, obs_source_frame *s)
 // Speed at the sensor, from Raw Input alone.
 static void motion(Filter *f, const RawView &raw, double t)
 {
-	const double W = .024; double dt = std::clamp(t - f->tnow, 0., .1); f->tnow = t; if (!f->vec && now_s() - f->mark > 5) return;
+	const double W = .024; double dt = std::clamp(t - f->tnow, 0., .1); f->tnow = t; if (!f->vec && !f->cross.mode && now_s() - f->mark > 5) return;
 	const float *b = f->box; V2 v = rot(f->pose.th, Display::px(f->est, raw.at(t) - raw.at(t - W))) * (1 / W), s = V2{f->pose.x, f->pose.y} + rot(f->pose.th, {(b[0] + b[2]) * .5 + (b[2] - b[0]) * f->sx * .01, b[1] + (b[3] - b[1]) * f->sy * .01}); f->vel = f->vel + (v - f->vel) * (1 - std::exp(-dt * 6.28 * (3 + len(v - f->vel) * .012)));
-	while (!f->trail.empty() && (f->trail.front().t < t - .35 || f->trail.back().t > t)) f->trail.pop_front();
-	if (!f->trail.empty() && len(s - f->trail.back().p) > 220) f->trail.clear(); if (f->trail.empty() || t - f->trail.back().t > .012) f->trail.push_back({t, s, (float)len(f->vel)}); f->tip = s;
+	f->tip = s; if (f->vec != 2) { f->trail.clear(); return; }
+	while (!f->trail.empty() && (f->trail.front().t < t - f->keep_s || f->trail.back().t > t)) f->trail.pop_front();
+	bool first = f->trail.empty(); double gone = first ? 0 : len(s - f->trail.back().p), ago = first ? 0 : t - f->trail.back().t;   // jumps and lost moments leave a gap in the line
+	if (first || (ago > .012 && gone > 2)) f->trail.push_back({t, s, (float)len(f->vel), first || gone > 220});
 }
 // Lines with soft edges, in work px. Uses the shared buffer of OBS (512 vertices): temporary buffers can crash the GPU driver,
 // because OBS takes a new one at the address of a deleted one for the same buffer.
@@ -151,6 +160,14 @@ struct Pen {
 	}
 	void dot(V2 c, double r, uint32_t rgb, float a) { double e = 1.2 * sc; for (int i = 0; i < 20; i++) { V2 p = rot(i * 18, {1, 0}), q = rot(i * 18 + 18, {1, 0}); tri(c, c + p * r, c + q * r, rgb, a, a, a); tri(c + p * r, c + q * r, c + q * (r + e), rgb, a, a, 0); tri(c + p * r, c + q * (r + e), c + p * (r + e), rgb, a, 0, 0); } }
 };
+// Piece t0..t1 of the line through c in direction u, cut off at the edge of the picture (OBS would draw it over the other sources).
+static bool clip(const Filter *f, V2 c, V2 u, double t0, double t1, V2 &a, V2 &b)
+{
+	const float *M = f->M; double det = M[0] * M[4] - M[1] * M[3]; auto src = [&](double x, double y) { return V2{(M[4] * x - M[1] * y) / det, (M[0] * y - M[3] * x) / det}; }; V2 p = src(c.x - M[2], c.y - M[5]), d = src(u.x, u.y);
+	const double o[2] = {p.x, p.y}, q[2] = {d.x, d.y}, m[2] = {(double)f->sw, (double)f->sh};
+	for (int i = 0; i < 2; i++) { if (std::abs(q[i]) < 1e-9) { if (o[i] < 0 || o[i] > m[i]) return false; continue; } double x = -o[i] / q[i], y = (m[i] - o[i]) / q[i]; t0 = std::max(t0, std::min(x, y)); t1 = std::min(t1, std::max(x, y)); }
+	if (t1 <= t0) return false; a = c + u * t0; b = c + u * t1; return true;
+}
 static void overlay(Filter *f)
 {
 	double sp = len(f->vel), k = f->vscale; V2 s = f->tip; const uint32_t dark = 0x201810; float op = f->op;
@@ -159,13 +176,24 @@ static void overlay(Filter *f)
 	auto tint = [](double v) { static const double c[3][3] = {{40, 210, 255}, {255, 214, 40}, {255, 60, 190}}; double x = std::clamp(v / 840, 0., 2.); int i = x < 1 ? 0 : 1; x -= i; uint32_t o = 0; for (int j = 0; j < 3; j++) o |= (uint32_t)(c[i][j] + (c[i + 1][j] - c[i][j]) * x) << 8 * j; return o; };   // slow cyan, yellow, fast magenta
 	while (gs_effect_loop(f->fx, "Overlay")) {
 		Pen pen(f->M);
-		if (f->vec == 2) for (size_t i = 1; i < f->trail.size(); i++) { auto &a = f->trail[i - 1], &b = f->trail[i]; float x = (float)std::max(0., 1 - (f->tnow - a.t) / .35), y = (float)std::max(0., 1 - (f->tnow - b.t) / .35); pen.line(a.p, b.p, .5 + 4 * x, .5 + 4 * y, tint(b.v), op * x * .75f, op * y * .75f); }
+		if (f->vec == 2) for (size_t i = 1; i < f->trail.size(); i++) { auto &a = f->trail[i - 1], &b = f->trail[i]; if (b.gap) continue; float x = (float)std::max(0., 1 - (f->tnow - a.t) / f->keep_s), y = (float)std::max(0., 1 - (f->tnow - b.t) / f->keep_s); pen.line(a.p, b.p, .5 + 4 * x, .5 + 4 * y, tint(b.v), op * x * .75f, op * y * .75f); }
+		if (auto &c = f->cross; c.mode) {   // sizes are px of the camera picture
+			const float *m = f->M; V2 u{m[0], m[3]}; u = c.mode == 2 ? rot(f->pose.th, {1, 0}) : u * (1 / len(u)); V2 q{-u.y, u.x}; double px = pen.sc, w = c.w * .5; const float o = op * c.a;
+			auto arm = [&](V2 d, double from, double to, double g, uint32_t rgb) { V2 a, b; if (to <= from) return; if (g <= 0) { if (clip(f, s, d, from * px, to * px, a, b)) pen.line(a, b, w * px, w * px, rgb, o, o); return; }
+				V2 n{-d.y, d.x}; double h = g * .5 * px;   // the outline goes round the line, not under it, so a see-through line keeps its colour
+				for (int i = -1; i <= 1; i += 2) { if (clip(f, s + n * (i * (w * px + h)), d, (from - g) * px, (to + g) * px, a, b)) pen.line(a, b, h, h, rgb, o, o); V2 e = s + d * (i < 0 ? from * px - h : to * px + h); if (clip(f, e, n, -w * px, w * px, a, b)) pen.line(a, b, h, h, rgb, o, o); } };
+			for (int z = c.edge > 0 ? 0 : 1; z < 2; z++) {
+				double g = z ? 0 : c.edge; uint32_t rgb = z ? c.rgb : c.rim;
+				if (c.w > 0) { if (c.gap > 0) { arm(u, c.gap, c.gap + c.x, g, rgb); arm(u * -1, c.gap, c.gap + c.x, g, rgb); } else if (c.x > 0) arm(u, -c.x, c.x, g, rgb); double from = c.gap > 0 ? c.gap : c.x > 0 ? w + (z ? 0 : g) : 0; arm(q, from, c.gap + c.y, g, rgb); arm(q * -1, from, c.gap + c.y, g, rgb); }
+				if (c.dot > 0 && z) pen.dot(s, c.dot * .5 * px, rgb, o); else if (c.dot > 0) for (int i = 0; i < 24; i++) { double q0 = (c.dot * .5 + g * .5) * px; pen.line(s + rot(i * 15, {q0, 0}), s + rot(i * 15 + 15, {q0, 0}), g * .5 * px, g * .5 * px, rgb, o, o); }
+			}
+		}
 		double l = k * 96 * std::log1p(sp / 270); float a = op * (float)std::clamp((sp - 48) / 100, 0., 1.) * (f->vec == 1 || f->vec == 2); const uint32_t core = tint(sp);
 		if (a > 0) {
 			V2 u = f->vel * (1 / sp), q{-u.y, u.x}; double hd = std::min(30., 10 + l * .25); V2 e = s + u * l, b = s + u * std::max(0., l - hd);
 			for (int z = 0; z < 2; z++) { double g = z ? 0 : 3; uint32_t c = z ? core : dark; float o = z ? a : a * .75f; pen.line(s, b, 3 + g, 5 + g, c, o, o); pen.line(b - u * g, e + u * (g * 1.6), hd * .55 + g * 1.4, 0, c, o, o); }
 		}
-		pen.dot(s, 10, dark, op * .75f); pen.dot(s, 6.5, 0xFFFFFF, op);
+		if (f->vec || now_s() - f->mark < 5) { pen.dot(s, 10, dark, op * .75f); pen.dot(s, 6.5, 0xFFFFFF, op); }
 	}
 	gs_enable_framebuffer_srgb(srgb); gs_blend_state_pop();
 }
@@ -213,7 +241,8 @@ static void f_render(void *d, gs_effect_t *)
 		static const char *en[] = {"ex0", "ex1", "ex2"}, *sn[] = {"sh0", "sh1", "sh2"}, *on[] = {"org0", "org1", "org2"};
 		for (int i = 0; i < 3; i++) { int k = ix[std::min(i, n - 1)]; const Tex &t = f->ex[k]; const float *b = e.bias[k]; V2 a = rot(t.th - b[2], {b[0], b[1]}); gs_effect_set_texture(P(en[i]), t.img); gs_effect_set_texture(P(sn[i]), t.sh); v4(on[i], t.ax - (float)a.x, t.ay - (float)a.y, (float)t.w, (float)t.h); }
 		v4("orgf", f->fa[0], f->fa[1], (float)f->fw, (float)f->fh); v3("wt", wt[0] / sum, wt[1] / sum, wt[2] / sum); gs_effect_set_float(P("opacity"), f->op); v2("mpos", p.x, p.y); v2("smear", f->smear.x, f->smear.y); turn(p, "cs01", "cs2f");
-		const float *b = f->box; V2 m = V2{p.x, p.y} + rot(p.th, {(b[0] + b[2]) * .5, (b[1] + b[3]) * .5}); v2("mid", m.x, m.y); gs_effect_set_texture(P("place"), f->place); v3("hand", f->hand, f->arm, (float)f->sure);
+		const float *b = f->box; V2 m = V2{p.x, p.y} + rot(p.th, {(b[0] + b[2]) * .5, (b[1] + b[3]) * .5}); v2("mid", m.x, m.y);
+		bool swap = f->skin != nullptr; float hh = (b[3] - b[1]) * f->skin_size, ww = swap ? hh * gs_texture_get_width(f->skin) / std::max(1u, gs_texture_get_height(f->skin)) : hh; gs_effect_set_texture(P("skin"), swap ? f->skin : f->plate); v3("skin_cs", (float)cos(p.th * D2R), (float)sin(p.th * D2R), swap ? 1.f : 0.f); v4("skin_org", ww * .5f - (b[0] + b[2]) * .5f, hh * .5f - (b[1] + b[3]) * .5f, ww, hh); gs_effect_set_texture(P("place"), f->place); v3("hand", f->hand, f->arm, (float)f->sure);
 	};
 	{ float one[LX * LY * 4]; const float *d = e.light; if (e.light[3] != 1) { for (float &v : one) v = 1; d = one; } if (!f->place) f->place = gs_texture_create(LX, LY, GS_RGBA32F, 1, nullptr, GS_DYNAMIC); if (f->place) gs_texture_set_image(f->place, (const uint8_t *)d, LX * 16, false); }
 	uint32_t hw = std::max(1u, w / 2), hh = std::max(1u, h / 2); double grow = f->shown ? 1.12 + (1 - f->sure) * .5 : 50;   // unsure: look for the mouse in a wider area, or everywhere
@@ -222,7 +251,7 @@ static void f_render(void *d, gs_effect_t *)
 		&& pass(f->m2, hw, hh, GS_RGBA, [&] { v2("texel", 1. / hw, 1. / hh); gs_effect_set_texture(P("matte"), gs_texrender_get_texture(f->m1)); while (gs_effect_loop(f->fx, "Soft")) gs_draw_sprite(nullptr, 0, hw, hh); });
 	if (!ok || !obs_source_process_filter_begin(f->ctx, GS_RGBA, OBS_NO_DIRECT_RENDERING)) return;
 	scene(); gs_effect_set_texture(P("matte"), gs_texrender_get_texture(f->m2));
-	obs_source_process_filter_tech_end(f->ctx, f->fx, w, h, "Draw"); if ((f->vec || now_s() - f->mark < 5) && f->shown) overlay(f);
+	obs_source_process_filter_tech_end(f->ctx, f->fx, w, h, "Draw"); if ((f->vec || f->cross.mode || now_s() - f->mark < 5) && f->shown) overlay(f);
 }
 static bool command(void *d, uint32_t c) { auto *f = (Filter *)d; if (f->mem) { f->head()->cmd = c; f->head()->cmd_seq++; } return false; }
 static bool b1(obs_properties_t *, obs_property_t *, void *d) { return command(d, CMD_EMPTY); }
@@ -235,7 +264,13 @@ static obs_properties_t *f_props(void *d)
 	auto *f = (Filter *)d; auto *p = obs_properties_create(); std::string s = !f ? "" : !f->error.empty() ? f->error : f->mem ? std::string(f->head()->status) : ""; obs_properties_add_text(p, "status_info", (std::string(TR("Status")) + ": " + (s.empty() ? TR("Starting") : s)).c_str(), OBS_TEXT_INFO);
 	auto *l = obs_properties_add_list(p, "delay", TR("Delay"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); obs_property_list_add_int(l, TR("D0"), 0); obs_property_list_add_int(l, TR("D17"), 17); obs_property_list_add_int(l, TR("D33"), 33); obs_property_list_add_int(l, TR("D66"), 66); obs_property_set_long_description(l, TR("DelayHelp")); obs_properties_add_text(p, "delay_info", TR("DelayHelp"), OBS_TEXT_INFO);
 	auto *k = obs_properties_create(); obs_property_int_set_suffix(obs_properties_add_int_slider(k, "hand", TR("Hand"), 0, 100, 5), " %"); obs_property_int_set_suffix(obs_properties_add_int_slider(k, "arm", TR("Arm"), 0, 100, 5), " %"); obs_properties_add_text(k, "hand_info", TR("HandHelp"), OBS_TEXT_INFO); obs_properties_add_group(p, "handg", TR("HandGroup"), OBS_GROUP_NORMAL, k);
-	auto *y = obs_properties_create(); auto *o = obs_properties_add_list(y, "vec", TR("Vec"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); { const char *t[] = {"V0", "V1", "V2", "V3"}; for (int i = 0; i < 4; i++) obs_property_list_add_int(o, TR(t[i]), i); } obs_property_int_set_suffix(obs_properties_add_int_slider(y, "vscale", TR("VScale"), 25, 300, 5), " %"); obs_property_int_set_suffix(obs_properties_add_int_slider(y, "sy", TR("SensorY"), 0, 100, 1), " %"); obs_property_int_set_suffix(obs_properties_add_int_slider(y, "sx", TR("SensorX"), -50, 50, 1), " %"); obs_properties_add_text(y, "sensor_info", TR("SensorHelp"), OBS_TEXT_INFO); obs_properties_add_group(p, "vecg", TR("VecGroup"), OBS_GROUP_NORMAL, y);
+	auto *y = obs_properties_create(); auto *o = obs_properties_add_list(y, "vec", TR("Vec"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); { const char *t[] = {"V0", "V1", "V2", "V3"}; for (int i = 0; i < 4; i++) obs_property_list_add_int(o, TR(t[i]), i); } obs_property_int_set_suffix(obs_properties_add_int_slider(y, "vscale", TR("VScale"), 25, 300, 5), " %");
+	auto *tl = obs_properties_add_list(y, "trail_ms", TR("Trail"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); obs_property_list_add_int(tl, TR("T350"), 350); obs_property_list_add_int(tl, TR("T1000"), 1000); obs_property_list_add_int(tl, TR("T2000"), 2000); obs_property_list_add_int(tl, TR("T5000"), 5000);
+	obs_property_int_set_suffix(obs_properties_add_int_slider(y, "sy", TR("SensorY"), 0, 100, 1), " %"); obs_property_int_set_suffix(obs_properties_add_int_slider(y, "sx", TR("SensorX"), -50, 50, 1), " %"); obs_properties_add_text(y, "sensor_info", TR("SensorHelp"), OBS_TEXT_INFO); obs_properties_add_group(p, "vecg", TR("VecGroup"), OBS_GROUP_NORMAL, y);
+	auto *cg = obs_properties_create(); auto *cl = obs_properties_add_list(cg, "cross", TR("Vec"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); { const char *t[] = {"C0", "C1", "C2"}; for (int i = 0; i < 3; i++) obs_property_list_add_int(cl, TR(t[i]), i); }
+	obs_properties_add_color(cg, "cross_rgb", TR("CrossRgb")); { const struct { const char *k, *t, *u; int hi; } c[] = {{"cross_a", "CrossA", " %", 100}, {"cross_x", "CrossX", " px", 2000}, {"cross_y", "CrossY", " px", 2000}, {"cross_w", "CrossW", " px", 40}, {"cross_gap", "CrossGap", " px", 300}, {"cross_dot", "CrossDot", " px", 60}, {"cross_edge", "CrossEdge", " px", 20}}; for (auto &x : c) obs_property_int_set_suffix(obs_properties_add_int_slider(cg, x.k, TR(x.t), 0, x.hi, 1), x.u); }
+	obs_properties_add_color(cg, "cross_rim", TR("CrossRim")); obs_properties_add_text(cg, "cross_info", TR("CrossHelp"), OBS_TEXT_INFO); obs_properties_add_group(p, "crossg", TR("Cross"), OBS_GROUP_NORMAL, cg);
+	auto *sk = obs_properties_create(); obs_properties_add_bool(sk, "skin_on", TR("SkinOn")); obs_properties_add_path(sk, "skin", TR("Skin"), OBS_PATH_FILE, "PNG (*.png)", nullptr); obs_property_int_set_suffix(obs_properties_add_int_slider(sk, "skin_size", TR("SkinSize"), 30, 300, 5), " %"); obs_properties_add_text(sk, "skin_info", TR("SkinHelp"), OBS_TEXT_INFO); obs_properties_add_group(p, "sking", TR("SkinGroup"), OBS_GROUP_NORMAL, sk);
 	auto *q = obs_properties_create(); obs_properties_add_bool(q, "quad_on", TR("QuadOn")); for (int i = 0; i < 8; i++) { char k[8], n[64]; snprintf(k, sizeof k, "q%d", i); snprintf(n, sizeof n, "%s %d %s", TR("Corner"), i / 2 + 1, i % 2 ? "Y" : "X"); obs_properties_add_int_slider(q, k, n, 0, i % 2 ? 2160 : 3840, 1); }
 	auto *g = obs_properties_create(); obs_properties_add_text(g, "setup_info", TR("SetupHelp"), OBS_TEXT_INFO); auto *w = obs_properties_add_list(g, "forward", TR("Forward"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); { const char *n[] = {"FAuto", "FUp", "FRight", "FDown", "FLeft"}; for (int i = 0; i < 5; i++) obs_property_list_add_int(w, TR(n[i]), i); } obs_properties_add_button(g, "b1", TR("S1"), b1); obs_properties_add_button(g, "b2", TR("S2"), b2); obs_properties_add_button(g, "b3", TR("S3"), b3); obs_properties_add_button(g, "b4", TR("Cancel"), b4); obs_properties_add_text(g, "profile", TR("Profile"), OBS_TEXT_DEFAULT);
 	obs_properties_add_group(p, "setup", TR("Setup"), OBS_GROUP_NORMAL, g); obs_properties_add_group(p, "quad", TR("Quad"), OBS_GROUP_NORMAL, q); obs_properties_add_button(p, "restart", TR("Restart"), b5); return p;

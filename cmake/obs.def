@@ -69,3 +69,8 @@ EXPORTS
     gs_vertex2f
     obs_source_video_render
     obs_property_int_set_suffix
+    gs_texture_create_from_file
+    gs_texture_get_width
+    gs_texture_get_height
+    obs_properties_add_path
+    obs_properties_add_color

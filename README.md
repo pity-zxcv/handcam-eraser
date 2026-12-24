@@ -81,6 +81,13 @@ Moving the two sensor sliders shows a white dot on the picture for five seconds.
 
 You can show an arrow, an arrow with a trail, or only the dot. The arrow starts at the mouse sensor and points where the mouse is going. It gets longer with speed and changes from cyan through yellow to pink. It is computed from mouse input alone, so it disappears while the mouse is lifted.
 
+- **Trail:** stays for 0.35, 1, 2 or 5 seconds. 5 seconds is handy for reviewing your own habits. It follows the mouse in the air too
+- **Crosshair:** drawn at the sensor, straight with the picture or tilting with the mouse. Colour, opacity, horizontal and vertical length, thickness, gap, centre dot and outline can be set like a crosshair in a game
+
+## Another picture instead of the mouse
+
+Under "Show another picture instead of the mouse", choose a PNG with a transparent background and the front pointing up. It moves and turns like your mouse, for example a clean drawing of your mouse model or anything else. It looks best with hand and arm at 0 %. Pictures around 500 to 1000 px high work well.
+
 ## Cost
 
 Measured on a Ryzen 9 9900X and Radeon RX 9070 XT. The effect on game frame rate has not been measured yet.
@@ -88,7 +95,8 @@ Measured on a Ryzen 9 9900X and Radeon RX 9070 XT. The effect on game frame rate
 | | GPU per frame | CPU |
 |---|---|---|
 | Hand removed or see-through | about 0.14 ms (slow frames about 0.4 ms) | tracker: about 1 core |
-| With arrow and trail | same | same + about 0.1 ms per frame |
+| With arrow, 5 s trail and crosshair | about 0.16 ms | same + about 0.1 ms per frame |
+| With another picture as well | about 0.20 ms | same |
 
 ## Limitations
 
