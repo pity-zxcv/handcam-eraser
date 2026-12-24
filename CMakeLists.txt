@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.24)
+project(handcam-eraser VERSION 3.1.0 LANGUAGES CXX)
+if(NOT MSVC)
+  message(FATAL_ERROR "Windows x64 with MSVC is required")
+endif()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+option(HANDCAM_BUILD_TESTS "Build the synthetic registration test" ON)
+set(OBS_HEADERS "" CACHE PATH "libobs folder of the OBS Studio source (30.2.3)")
+find_package(OpenCV 4 REQUIRED COMPONENTS core imgproc)
+add_compile_options(/utf-8 /W3 /wd4996 /EHsc)
+add_compile_definitions(HANDCAM_VERSION="${PROJECT_VERSION}")
+
+# Only the functions we call are listed in obs.def, so no OBS binaries are needed to build.
+set(OBS_LIB ${CMAKE_CURRENT_BINARY_DIR}/obs.lib)
+add_custom_command(OUTPUT ${OBS_LIB} COMMAND ${CMAKE_AR} /nologo /def:${CMAKE_CURRENT_SOURCE_DIR}/cmake/obs.def /machine:x64 /out:${OBS_LIB} DEPENDS cmake/obs.def VERBATIM)
+add_custom_target(obs_import DEPENDS ${OBS_LIB})
+
+add_library(handcam-eraser MODULE src/filter.cpp)
+add_dependencies(handcam-eraser obs_import)
+target_include_directories(handcam-eraser PRIVATE cmake ${OBS_HEADERS})
+target_link_libraries(handcam-eraser PRIVATE ${OBS_LIB} user32)
+set_property(TARGET handcam-eraser PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+
+add_executable(handcam-tracker src/tracker.cpp)
+target_compile_options(handcam-tracker PRIVATE /arch:AVX2)
+target_link_libraries(handcam-tracker PRIVATE ${OpenCV_LIBS} user32 advapi32 winmm)
+set_property(TARGET handcam-tracker PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+
+if(HANDCAM_BUILD_TESTS)
+  enable_testing()
+  add_executable(test_synthetic tests/synthetic.cpp)
+  target_link_libraries(test_synthetic PRIVATE ${OpenCV_LIBS})
+  set_property(TARGET test_synthetic PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+  foreach(c white black rotated)
+    add_test(NAME registration_${c} COMMAND test_synthetic ${c})
+  endforeach()
+endif()
+
+install(TARGETS handcam-eraser handcam-tracker DESTINATION handcam-eraser/bin/64bit)
+install(DIRECTORY data DESTINATION handcam-eraser)
+install(FILES LICENSE THIRD_PARTY.md README.md README.ja.md installer/install.bat installer/uninstall.bat installer/install.ps1 DESTINATION .)

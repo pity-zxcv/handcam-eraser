@@ -1,0 +1,16 @@
+.build/
+build/
+dist/
+# registered profiles contain pictures of your desk: never commit them
+*.hcp
+*.calib
+*.shots
+*.mkv
+*.mp4
+*.avi
+*.npz
+*.npy
+*.bin
+*.png
+*.jpg
+!docs/*.png

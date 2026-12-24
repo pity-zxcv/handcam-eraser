@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Draw:  the live picture, with everything except the bare mouse blended towards a picture without a hand
+//        (empty pad + shadow + photo of the mouse), and an optional pass-through area
+// Setup: live picture with a coloured frame and one square per captured photo
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture2d plate; // rgb = empty pad, a = pass-through
+uniform texture2d ex0; uniform texture2d ex1; uniform texture2d ex2;   // mouse photos + outline
+uniform texture2d sh0; uniform texture2d sh1; uniform texture2d sh2;   // shadow as a multiplier
+uniform texture2d fall; // where a shadow may appear
+uniform texture2d place;                            // brightness by place (BGR)
+uniform float2 src_size;
+uniform float3 mx; uniform float3 my;      // source px -> work px
+uniform float2 plate_size;
+uniform float3 gain;
+uniform float2 mpos;   // never name a uniform like a struct member (pos, uv, col): OBS would then expect it in every pass
+uniform float opacity;
+uniform float3 wt;
+uniform float4 cs01; uniform float4 cs2f;  // rotation into each photo
+uniform float4 org0; uniform float4 org1; uniform float4 org2; uniform float4 orgf;  // anchor px, size px
+
+uniform float4 q01; uniform float4 q23; uniform float quad_on;   // pass-through corners, source px
+uniform float4 setup;   // frame rgb, captured photos
+
+uniform texture2d matte; uniform float2 texel;      // where the bare mouse is seen
+uniform float2 smear;                               // motion during the exposure, work px
+uniform float2 mid;                                 // middle of the mouse, work px
+uniform float3 hand;                                // opacity of hand, arm; how sure the pose is
+uniform float3 shell;                               // colour of the mouse
+uniform float4 zone;                                // where the mouse can be: cos, sin, half width, half length
+
+sampler_state lin { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+struct V { float4 pos : POSITION; float2 uv : TEXCOORD0; };
+V VS(V v) { V o; o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj); o.uv = v.uv; return o; }
+
+float2 at(float2 d, float2 cs, float4 org)
+{
+	return (float2(cs.x * d.x + cs.y * d.y, cs.x * d.y - cs.y * d.x) + org.xy) / org.zw;
+}
+float edge(float2 p, float2 a, float2 b) { float2 d = b - a; return (d.x * (p.y - a.y) - d.y * (p.x - a.x)) / max(length(d), 1.0); }
+float quad(float2 p)
+{
+	float a = edge(p, q01.xy, q01.zw); float b = edge(p, q01.zw, q23.xy); float c = edge(p, q23.xy, q23.zw); float d = edge(p, q23.zw, q01.xy);
+	return quad_on * saturate(max(min(min(a, b), min(c, d)), -max(max(a, b), max(c, d))) / 2.0 + 0.5);
+}
+float4 PSetup(V v) : TARGET
+{
+	float2 p = v.uv * src_size; float3 c = image.Sample(lin, v.uv).rgb;
+	float2 m = min(p, src_size - p);
+	if (min(m.x, m.y) < src_size.y * 0.012) c = setup.rgb;
+	float s = src_size.y * 0.03; float2 g = p - float2(s, s); float i = floor(g.x / (s * 1.4));
+	if (g.y > 0.0 && g.y < s && g.x > 0.0 && i < setup.a && g.x - i * s * 1.4 < s) c = float3(0.2, 0.9, 0.35);
+	c = lerp(c, float3(0.2, 0.6, 1.0), quad(p) * 0.35);
+	return float4(c, 1.0);
+}
+float4 scene(float2 p, float3 pad, float2 where, float4 r01, float4 r2f)   // pad + shadow + mouse, no hand. a = on the mouse
+{
+	float3 c = pad * gain; float on = 0.0;
+	float2 d0 = p - where;
+	if (opacity > 0.0 && dot(d0, d0) < 810000.0) {
+		// photos are sharp: give them the motion blur of the live picture
+		float span = dot(smear, smear) > 9.0 ? 4.0 : 0.0; float3 col = float3(0.0, 0.0, 0.0); float3 s = col; float sum = 0.0;
+		for (float i = -span; i <= span; i += 1.0) {
+			float2 d = d0 + smear * i * 0.125;
+			float2 u0 = at(d, r01.xy, org0); float2 u1 = at(d, r01.zw, org1); float2 u2 = at(d, r2f.xy, org2);
+			float4 a0 = ex0.SampleLevel(lin, u0, 0); float4 a1 = ex1.SampleLevel(lin, u1, 0); float4 a2 = ex2.SampleLevel(lin, u2, 0);
+			float3 w = wt * float3(a0.a, a1.a, a2.a); float al = w.x + w.y + w.z;
+			float3 q = sh0.SampleLevel(lin, u0, 0).rgb * wt.x + sh1.SampleLevel(lin, u1, 0).rgb * wt.y + sh2.SampleLevel(lin, u2, 0).rgb * wt.z;
+			s += (1.0 - q) * fall.SampleLevel(lin, at(d, r2f.zw, orgf), 0).r;
+			float e = saturate((al - 0.5) * 2.2 + 0.5); e = e * e * (3.0 - 2.0 * e);
+			col += (a0.rgb * w.x + a1.rgb * w.y + a2.rgb * w.z) / max(al, 0.001) * e; sum += e;
+		}
+		float n = 2.0 * span + 1.0; c = min(c, 1.0) * (1.0 - opacity * s / n); on = opacity * sum / n;
+		c = lerp(c, col / max(sum, 0.001) * gain * place.Sample(lin, p / plate_size).bgr, on);
+	}
+	return float4(saturate(c), on);
+}
+float4 PS(V v) : TARGET
+{
+	float3 r = float3(v.uv * src_size, 1.0);
+	float2 p = float2(dot(mx, r), dot(my, r));
+	float4 bg = plate.Sample(lin, p / plate_size); bg.rgb *= place.Sample(lin, p / plate_size).bgr;
+	float o = lerp(hand.x, hand.y, smoothstep(330.0, 620.0, length(p - mid)));
+	float bare = matte.Sample(lin, v.uv).r * lerp(1.0 - opacity, 1.0, smoothstep(0.05, 0.40, hand.x));   // hand hidden: photo only, so a small error cannot show two mice
+	float keep = max(max(bare, o), max(bg.a, quad(r.xy)));
+	return float4(lerp(scene(p, bg.rgb, mpos, cs01, cs2f).rgb, image.Sample(lin, v.uv).rgb, keep), 1.0);
+}
+// Where the camera sees the bare mouse. Judged by colour, not by comparing with the photo at the estimated pose,
+// so blur, lifting and small pose errors do no harm.
+float4 PMatte(V v) : TARGET
+{
+	float3 r = float3(v.uv * src_size, 1.0);
+	float2 p = float2(dot(mx, r), dot(my, r));
+	float3 here = place.Sample(lin, p / plate_size).bgr; float3 pad = plate.Sample(lin, p / plate_size).rgb * here * gain; float3 f = image.Sample(lin, v.uv).rgb;
+	float4 z = scene(p, pad / gain, mpos, cs01, cs2f); float3 m = shell * here * gain; float3 third = float3(0.3333, 0.3333, 0.3333);
+	float hue = length(f / max(length(f), 0.05) - m / max(length(m), 0.05)); float y = dot(f, third) / max(dot(m, third), 0.02);
+	float a = (1.0 - smoothstep(0.045, 0.10, hue)) * smoothstep(0.30, 0.45, y) * (1.0 - smoothstep(1.7, 2.4, y));
+	a *= smoothstep(0.05, 0.12, length(f - pad)) * smoothstep(0.30, 0.55, length(f - pad) / max(length(m - pad), 0.05));                                   // the pad itself needs no keeping
+	float2 d = p - mid; d = float2(zone.x * d.x + zone.y * d.y, zone.x * d.y - zone.y * d.x) / zone.zw;
+	a *= 1.0 - smoothstep(0.92, 1.08, length(d));
+	float dark = 1.0 - smoothstep(0.62, 0.85, dot(f, third) / max(dot(z.rgb, third), 0.05));
+	a *= 1.0 - hand.z * z.a * dark;                                                 // shade of the fingers
+	float same = (1.0 - smoothstep(0.06, 0.16, length(f - z.rgb))) * z.a;
+	return float4(max(a, same), 0.0, 0.0, 1.0);
+}
+float4 PSoft(V v) : TARGET
+{
+	float m = 0.0; float n = 0.0;
+	for (int y = -2; y <= 2; y++) { for (int x = -2; x <= 2; x++) { float w = exp(-0.5 * float(x * x + y * y)); m += w * matte.Sample(lin, v.uv + float2(x, y) * texel).r; n += w; } }
+	return float4(m / n, 0.0, 0.0, 1.0);
+}
+struct C { float4 pos : POSITION; float4 col : COLOR; };
+C VC(C v) { C o; o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj); o.col = v.col; return o; }
+float4 PC(C v) : TARGET { return v.col; }
+technique Overlay { pass { vertex_shader = VC(v); pixel_shader = PC(v); } }
+technique Matte { pass { vertex_shader = VS(v); pixel_shader = PMatte(v); } }
+technique Soft { pass { vertex_shader = VS(v); pixel_shader = PSoft(v); } }
+technique Draw { pass { vertex_shader = VS(v); pixel_shader = PS(v); } }
+technique Setup { pass { vertex_shader = VS(v); pixel_shader = PSetup(v); } }
