@@ -86,7 +86,7 @@ You can show an arrow, an arrow with a trail, or only the dot. The arrow starts 
 
 ## Another picture instead of the mouse
 
-Under "Show another picture instead of the mouse", choose a PNG with a transparent background and the front pointing up. It moves and turns like your mouse, for example a clean drawing of your mouse model or anything else. It looks best with hand and arm at 0 %. Pictures around 500 to 1000 px high work well.
+Under "Show another picture instead of the mouse", choose a PNG with a transparent background and the front pointing up. It moves and turns like your mouse, for example a clean drawing of your mouse model or anything else. If hand and arm stay visible, they are laid over the picture (it can show through a little in the shade of the fingers). It looks best at 0 %. Pictures around 500 to 1000 px high work well.
 
 ## Cost
 

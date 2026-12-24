@@ -92,9 +92,11 @@ float4 PS(V v) : TARGET
 	float4 bg = plate.Sample(lin, p / plate_size); bg.rgb *= place.Sample(lin, p / plate_size).bgr;
 	float o = lerp(hand.x, hand.y, smoothstep(330.0, 620.0, length(p - mid)));
 	float bare = matte.Sample(lin, v.uv).r * lerp(1.0 - opacity, 1.0, smoothstep(0.05, 0.40, hand.x));   // hand hidden: photo only, so a small error cannot show two mice
-	float live = skin_cs.z > 0.5 ? o * (1.0 - matte.Sample(lin, v.uv).r) : max(bare, o);   // another picture: hide the real mouse
+	float4 z = scene(p, bg.rgb, mpos, cs01, cs2f, skin_cs.z); float2 k = matte.Sample(lin, v.uv).rg;
+	if (skin_cs.z > 0.5 && z.a > 0.0) { for (int i = 0; i < 12; i++) { float g = float(i) * 2.4; k += matte.SampleLevel(lin, v.uv + float2(cos(g), sin(g)) * (2.0 + 0.7 * float(i)) / src_size, 0).rg; } k /= 13.0; }   // close small holes
+	float live = skin_cs.z > 0.5 ? o * lerp(1.0 - k.x, smoothstep(0.30, 0.60, k.y), z.a) : max(bare, o);   // another picture: hide the real mouse, put only the hand on top
 	float keep = max(live, max(bg.a, quad(r.xy)));
-	return float4(lerp(scene(p, bg.rgb, mpos, cs01, cs2f, skin_cs.z).rgb, image.Sample(lin, v.uv).rgb, keep), 1.0);
+	return float4(lerp(z.rgb, image.Sample(lin, v.uv).rgb, keep), 1.0);
 }
 // Where the camera sees the bare mouse. Judged by colour, not by comparing with the photo at the estimated pose,
 // so blur, lifting and small pose errors do no harm.
@@ -112,13 +114,18 @@ float4 PMatte(V v) : TARGET
 	float dark = 1.0 - smoothstep(0.62, 0.85, dot(f, third) / max(dot(z.rgb, third), 0.05));
 	a *= 1.0 - hand.z * z.a * dark;                                                 // shade of the fingers
 	float same = (1.0 - smoothstep(0.06, 0.16, length(f - z.rgb))) * z.a;
-	return float4(max(a, same), 0.0, 0.0, 1.0);
+	// hand or arm: not the pad, also not the pad in shade. Only needed to lay the hand over another picture
+	float k = dot(f, pad) / max(dot(pad, pad), 0.01); float far = length(f - pad * k); float b = length(f);
+	float other = max(max(smoothstep(0.045, 0.12, far), smoothstep(0.10, 0.20, far / max(b, 0.05)) * smoothstep(0.04, 0.09, b) * smoothstep(0.0, 0.08, (f.r - f.b) / max(b, 0.05))), smoothstep(1.12, 1.35, k) * smoothstep(0.06, 0.16, length(f - pad)));
+	other *= smoothstep(0.06, 0.13, hue);                                                                                     // the mouse itself, lit or shaded
+	other = max(other, (1.0 - smoothstep(0.16, 0.30, k)) * smoothstep(0.35, 0.70, d.y));                                   // black near the front is shade, near the back a sleeve
+	return float4(max(a, same), other, 0.0, 1.0);
 }
 float4 PSoft(V v) : TARGET
 {
-	float m = 0.0; float n = 0.0;
-	for (int y = -2; y <= 2; y++) { for (int x = -2; x <= 2; x++) { float w = exp(-0.5 * float(x * x + y * y)); m += w * matte.Sample(lin, v.uv + float2(x, y) * texel).r; n += w; } }
-	return float4(m / n, 0.0, 0.0, 1.0);
+	float2 m = float2(0.0, 0.0); float n = 0.0;
+	for (int y = -2; y <= 2; y++) { for (int x = -2; x <= 2; x++) { float w = exp(-0.5 * float(x * x + y * y)); m += w * matte.Sample(lin, v.uv + float2(x, y) * texel).rg; n += w; } }
+	return float4(m / n, 0.0, 1.0);
 }
 struct C { float4 pos : POSITION; float4 col : COLOR; };
 C VC(C v) { C o; o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj); o.col = v.col; return o; }
