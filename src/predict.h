@@ -93,4 +93,29 @@ struct Display {
 		have = true; p = q; prev = target; base = ct; out = anchor(e, q); return true;
 	}
 };
+// A drawn hand must never hop: the counts of the mouse give every step, and what the camera says about the place is joined in as an even line
+// through the measurements before and after the shown moment.
+struct Glide {
+	static constexpr int PAST = 5, NEXT = 4; static inline double EASE = .3, WIDE = 2.2, FREE = .15, AIR0 = 6, AIR1 = 30, OFF = 12; bool have = false; double prev = 0, lift = 0; V2 p;
+	// 1 where the mouse is carried through the air around time t, 0 where it stands on the pad
+	static double flying(const Estimate &e, double t) { double a = 0; for (uint32_t i = 1; i < e.n; i++) if (e.s[i].t > t - .02 && e.s[i - 1].t < t + .02) a = std::max(a, e.s[i].air / std::max(.5, (e.s[i].t - e.s[i - 1].t) * 60)); return std::clamp((a - AIR0) / (AIR1 - AIR0), 0., 1.); }
+	static double unsure(const Estimate &e, double t) { uint32_t i = e.n - 1; while (i > 0 && e.s[i - 1].t >= t) i--; return e.s[i].off; }
+	Pose at(const Estimate &e, const RawView &raw, double t)
+	{
+		constexpr int N = PAST + NEXT + 1; Pose q[N]; V2 c[N], m[N], y[N]; double w0[N], w[N], th = 0, tw = 0; const int last = PAST + std::clamp((int)std::floor((e.s[e.n - 1].t - t) * 60 + .3), 0, NEXT);
+		for (int i = 0; i <= last; i++) { double x = i - PAST, o = unsure(e, t + x / 60) / OFF, k = 1 / (1 + o * o); q[i] = Display::at(e, raw, t + x / 60); c[i] = raw.at(t + x / 60); w0[i] = w[i] = std::exp(-.5 * x * x / (WIDE * WIDE)) * std::sqrt(k); double a = std::exp(-.5 * x * x / (2.5 * 2.5)) * k; th += a * q[i].th; tw += a; }
+		for (int i = 1; i <= last; i++) m[i] = m[i - 1] + rot((q[i].th + q[i - 1].th) / 2, Display::px(e, c[i] - c[i - 1]));
+		for (int i = 0; i <= last; i++) y[i] = V2{q[i].x, q[i].y} - (m[i] - m[PAST]); V2 o = y[PAST];
+		for (int it = 0; it < 4; it++) {
+			double s0 = 0, s1 = 0, s2 = .09, r[N], z[N]; V2 a, b; for (int i = 0; i <= last; i++) { double x = i - PAST, k = w[i] * w[i]; s0 += k; s1 += k * x; s2 += k * x * x; a = a + y[i] * k; b = b + y[i] * (k * x); }
+			double d = s0 * s2 - s1 * s1; if (!(d > 1e-9)) break; o = (a * s2 - b * s1) * (1 / d); V2 v = (b * s0 - a * s1) * (1 / d);
+			for (int i = 0; i <= last; i++) z[i] = r[i] = len(y[i] - o - v * (i - PAST)); std::nth_element(z, z + (last + 1) / 2, z + last + 1); double sc = std::max(12., 1.5 * z[(last + 1) / 2]); for (int i = 0; i <= last; i++) w[i] = w0[i] / (1 + r[i] * r[i] / (sc * sc));
+		}
+		// In the air the counts say nothing: take the place from the camera alone, evened out over the neighbouring pictures.
+		const double g = flying(e, t); if (g > 0) { V2 a; double k = 0; for (int i = PAST - 2; i <= std::min(last, PAST + 2); i++) { double x = i - PAST, b = std::exp(-.5 * x * x); a = a + V2{q[i].x, q[i].y} * b; k += b; } if (last >= PAST + 2) o = o + (a * (1 / k) - o) * g; else o = o + (V2{q[PAST].x, q[PAST].y} - o) * g; }
+		const double ease = EASE + (FREE - EASE) * g, step = have ? std::max(0., t - prev) * 60 : 0; lift += (g - lift) * (1 - std::pow(.75, step));
+		if (have && t > prev && t - prev < .05) { V2 u = p + rot((q[PAST].th + q[PAST - 1].th) / 2, Display::px(e, raw.at(t) - raw.at(prev))); o = u + (o - u) * (1 - std::pow(ease, step)); } else if (have && t == prev) o = p;
+		have = true; prev = t; p = o; return {o.x, o.y, th / tw};
+	}
+};
 }

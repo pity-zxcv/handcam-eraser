@@ -19,15 +19,20 @@ uniform float3 wt;
 uniform float4 cs01; uniform float4 cs2f;  // rotation into each photo
 uniform float4 org0; uniform float4 org1; uniform float4 org2; uniform float4 orgf;  // anchor px, size px
 
+uniform float4 back; uniform float2 rise;           // work px around the anchor -> place on the mouse; shift by height
+uniform float4 in0; uniform float4 in1; uniform float4 in2; uniform float4 rise01; uniform float2 rise2;   // place on the mouse -> each photo
+uniform float3 bulge; uniform float3 bulge2;        // height of the shell over the anchor; bulge.z = height of the anchor over the pad
 uniform float4 q01; uniform float4 q23; uniform float quad_on;   // pass-through corners, source px
 uniform float4 setup;   // frame rgb, captured photos
 
 uniform texture2d matte; uniform float2 texel;      // where the bare mouse is seen
 uniform float2 smear;                               // motion during the exposure, work px
+uniform float3 aloft;                               // mouse carried through the air: shift of its shadow in work px, how much
 uniform float2 mid;                                 // middle of the mouse, work px
 uniform float3 hand;                                // opacity of hand, arm; how sure the pose is
 uniform float3 shell;                               // colour of the mouse
 uniform texture2d skin; uniform float3 skin_cs; uniform float4 skin_org;   // picture instead of the mouse: rotation, on; centre and size in work px
+uniform texture2d arm_pic; uniform texture2d arm_ground; uniform float4 arm_v;   // 3D arm, its shadows; motion during the exposure in uv, opacity, darkness of the shadow
 uniform float4 zone;                                // where the mouse can be: cos, sin, half width, half length
 
 sampler_state lin { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
@@ -38,6 +43,11 @@ float2 at(float2 d, float2 cs, float4 org)
 {
 	return (float2(cs.x * d.x + cs.y * d.y, cs.x * d.y - cs.y * d.x) + org.xy) / org.zw;
 }
+float tall(float2 x) { x *= 0.01; return clamp(bulge.x * x.x + bulge.y * x.y + bulge2.x * x.x * x.x + bulge2.y * x.x * x.y + bulge2.z * x.y * x.y, -bulge.z, 80.0); }
+float2 mul2(float4 m, float2 a) { return float2(m.x * a.x + m.y * a.y, m.z * a.x + m.w * a.y); }
+float3 spot(float2 d) { float2 x = mul2(back, d); x = mul2(back, d - rise * tall(x)); x = mul2(back, d - rise * tall(x)); return float3(x, tall(x)); }   // what is seen there: place on the mouse, height
+float3 ground(float2 d) { return float3(mul2(back, d + rise * bulge.z), -bulge.z); }
+float2 inside(float3 x, float4 m, float2 k, float4 org) { return (mul2(m, x.xy) + k * x.z + org.xy) / org.zw; }
 float edge(float2 p, float2 a, float2 b) { float2 d = b - a; return (d.x * (p.y - a.y) - d.y * (p.x - a.x)) / max(length(d), 1.0); }
 float quad(float2 p)
 {
@@ -63,10 +73,14 @@ float4 scene(float2 p, float3 pad, float2 where, float4 r01, float4 r2f, float s
 		float span = dot(smear, smear) > 9.0 ? 4.0 : 0.0; float3 col = float3(0.0, 0.0, 0.0); float3 s = col; float sum = 0.0;
 		for (float i = -span; i <= span; i += 1.0) {
 			float2 d = d0 + smear * i * 0.125;
-			float2 u0 = at(d, r01.xy, org0); float2 u1 = at(d, r01.zw, org1); float2 u2 = at(d, r2f.xy, org2);
+			float3 x = spot(d); float2 u0 = inside(x, in0, rise01.xy, org0); float2 u1 = inside(x, in1, rise01.zw, org1); float2 u2 = inside(x, in2, rise2, org2); float3 y = ground(d);
 			float4 a0 = ex0.SampleLevel(lin, u0, 0); float4 a1 = ex1.SampleLevel(lin, u1, 0); float4 a2 = ex2.SampleLevel(lin, u2, 0);
 			float3 w = wt * float3(a0.a, a1.a, a2.a); float al = w.x + w.y + w.z;
-			float3 q = sh0.SampleLevel(lin, u0, 0).rgb * wt.x + sh1.SampleLevel(lin, u1, 0).rgb * wt.y + sh2.SampleLevel(lin, u2, 0).rgb * wt.z;
+			float3 q = sh0.SampleLevel(lin, inside(y, in0, rise01.xy, org0), 0).rgb * wt.x + sh1.SampleLevel(lin, inside(y, in1, rise01.zw, org1), 0).rgb * wt.y + sh2.SampleLevel(lin, inside(y, in2, rise2, org2), 0).rgb * wt.z;
+			if (aloft.z > 0.0) {   // off the pad: the shadow slides away from the mouse and fades
+				float3 e2 = ground(d - aloft.xy); float3 g = sh0.SampleLevel(lin, inside(e2, in0, rise01.xy, org0), 0).rgb * wt.x + sh1.SampleLevel(lin, inside(e2, in1, rise01.zw, org1), 0).rgb * wt.y + sh2.SampleLevel(lin, inside(e2, in2, rise2, org2), 0).rgb * wt.z;
+				q = 1.0 - max((1.0 - q) * (1.0 - 0.6 * aloft.z), (1.0 - g) * (1.0 - 0.3 * aloft.z));
+			}
 			s += (1.0 - q) * fall.SampleLevel(lin, at(d, r2f.zw, orgf), 0).r;
 			float e = saturate((al - 0.5) * 2.2 + 0.5); e = e * e * (3.0 - 2.0 * e);
 			if (swap > 0.5) {
@@ -127,6 +141,17 @@ float4 PSoft(V v) : TARGET
 	for (int y = -2; y <= 2; y++) { for (int x = -2; x <= 2; x++) { float w = exp(-0.5 * float(x * x + y * y)); m += w * matte.Sample(lin, v.uv + float2(x, y) * texel).rg; n += w; } }
 	return float4(m / n, 0.0, 1.0);
 }
+// 3D arm with its shadow, laid over the finished picture
+float4 PArm(V v) : TARGET
+{
+	float3 r = float3(v.uv * src_size, 1.0); float2 p = float2(dot(mx, r), dot(my, r)); float4 c = float4(0.0, 0.0, 0.0, 0.0); float2 m = arm_v.xy * src_size;
+	if (dot(m, m) > 4.0) { for (int i = -5; i <= 5; i++) c += arm_pic.SampleLevel(lin, v.uv + arm_v.xy * float(i) * 0.1, 0); c /= 11.0; }
+	else { float2 q = float2(0.25, 0.25) / src_size; c = (arm_pic.SampleLevel(lin, v.uv + q, 0) + arm_pic.SampleLevel(lin, v.uv - q, 0) + arm_pic.SampleLevel(lin, v.uv + float2(q.x, -q.y), 0) + arm_pic.SampleLevel(lin, v.uv + float2(-q.x, q.y), 0)) * 0.25; }
+	float2 g = float2(0.0, 0.0); for (int k = 0; k < 20; k++) { float a = float(k) * 2.4; float2 o = float2(cos(a), sin(a)) * sqrt((float(k) + 0.5) / 20.0) * src_size.y / 1440.0 / src_size; g.x += arm_ground.SampleLevel(lin, v.uv + o * (26.0 + 22.0 * aloft.z), 0).r; g.y += arm_ground.SampleLevel(lin, v.uv + o * 9.0, 0).g; } g /= 20.0;
+	float dark = lerp(g.x, g.y, arm_ground.SampleLevel(lin, v.uv, 0).b) * arm_v.w; float show = arm_v.z * (1.0 - saturate(max(plate.Sample(lin, p / plate_size).a, quad(r.xy))));
+	return float4(c.rgb, 1.0 - (1.0 - dark) * (1.0 - c.a)) * show;
+}
+technique Arm { pass { vertex_shader = VS(v); pixel_shader = PArm(v); } }
 struct C { float4 pos : POSITION; float4 col : COLOR; };
 C VC(C v) { C o; o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj); o.col = v.col; return o; }
 float4 PC(C v) : TARGET { return v.col; }

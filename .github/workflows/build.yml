@@ -20,7 +20,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: .build/opencv
-          key: opencv-4.10.0-core-imgproc-${{ hashFiles('build.ps1') }}
+          key: opencv-4.10.0-core-imgproc-imgcodecs-${{ hashFiles('build.ps1') }}
       - run: ./build.ps1
         shell: pwsh
       - uses: actions/upload-artifact@v4

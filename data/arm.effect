@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Toon drawing of the VRM arm (a small part of MToon). Colours are mixed in linear light and written as display values, premultiplied.
+uniform float4x4 ViewProj;
+uniform float4 bones[384];                          // 3 rows per joint: model -> metres, x right, y up, z down in the picture
+uniform float4 view;                                // middle of the picture in work px, px per metre, camera height
+uniform float4 inv; uniform float4 org;             // work px -> source px; source size
+uniform float4 cast;                                // shadow: shift per height x, z; height of the surface; on
+uniform float grow;                                 // outline, metres
+uniform texture2d base; uniform texture2d shade_map; uniform texture2d cap_map; uniform texture2d high;   // high: height of the uppermost surface, metres
+uniform float3 lit; uniform float3 shade; uniform float3 line_rgb; uniform float3 rim; uniform float3 cap;
+uniform float4 tone;                                // shift, toony, rim power, rim lift
+uniform float4 misc;                                // alpha cut, two-sided, brightness
+sampler_state wrap { Filter = Anisotropic; MaxAnisotropy = 4; AddressU = Wrap; AddressV = Wrap; };
+sampler_state edge { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };
+struct In { float4 pos : POSITION; float3 nrm : NORMAL; float2 uv : TEXCOORD0; float4 joint : TEXCOORD1; float4 weight : TEXCOORD2; };
+struct Mid { float4 pos : POSITION; float2 uv : TEXCOORD0; float3 dir : TEXCOORD1; float3 at : TEXCOORD2; };
+float2 seen(float3 p) { float2 w = view.xy + p.xz * view.z * view.w / max(view.w - p.y, 0.05) - org.xy; return float2(dot(inv.xy, w), dot(inv.zw, w)) / org.zw; }
+Mid VS(In v)
+{
+	float3 p = float3(0.0, 0.0, 0.0); float3 n = p; float4 q = float4(v.pos.xyz, 1.0); float js[4]; float ws[4]; js[0] = v.joint.x; js[1] = v.joint.y; js[2] = v.joint.z; js[3] = v.joint.w; ws[0] = v.weight.x; ws[1] = v.weight.y; ws[2] = v.weight.z; ws[3] = v.weight.w;
+	for (int i = 0; i < 4; i++) { int b = int(js[i] + 0.5) * 3; p += ws[i] * float3(dot(bones[b], q), dot(bones[b + 1], q), dot(bones[b + 2], q)); n += ws[i] * float3(dot(bones[b].xyz, v.nrm), dot(bones[b + 1].xyz, v.nrm), dot(bones[b + 2].xyz, v.nrm)); }
+	n = n / max(length(n), 0.000001); p += n * grow;
+	float over = max(p.y - cast.z, 0.0) * cast.w; p.xz += cast.xy * over; p.y = lerp(p.y, cast.z, cast.w);
+	float2 s = seen(p); Mid o; o.at = p; o.pos = float4(s.x * 2.0 - 1.0, 1.0 - s.y * 2.0, clamp(0.5 - p.y, 0.001, 0.999), 1.0); o.uv = v.uv; o.dir = n; return o;
+}
+float3 lin(float3 c) { return pow(max(c, 0.0), float3(2.2, 2.2, 2.2)); }
+// Shade that higher parts throw on lower ones: walks from the surface towards the light and looks whether something stands in the way.
+float hidden(float3 p)
+{
+	float o = 0.0; for (int i = 0; i < 9; i++) { float t = 0.0012 + 0.0026 * float(i); float h = high.SampleLevel(edge, seen(float3(p.x - 0.583 * t, p.y, p.z - 0.2 * t)), 0.0).r; o = max(o, saturate((h - p.y - t - 0.0008) / (0.0018 + 0.35 * t)) * (1.0 - 0.09 * float(i))); }
+	return o;
+}
+float4 PToon(Mid v) : TARGET
+{
+	float4 t = base.Sample(wrap, v.uv); if (t.a < misc.x) discard;
+	float3 n = normalize(v.dir); if (misc.y > 0.5 && n.y < 0.0) n = -n;
+	float d = dot(n, float3(-0.4966, 0.8512, -0.1703)) + tone.x; float k = saturate((d + 1.0 - tone.y) / max(2.0 - 2.0 * tone.y, 0.001)); float o = hidden(v.at); k *= 1.0 - 0.9 * o;
+	float3 a = lin(t.rgb) * lit; float3 b = lin(shade_map.Sample(wrap, v.uv).rgb) * shade; float3 c = lerp(b, a, k) * 0.57 + a * 0.34 * (1.0 - 0.35 * o);
+	float r = pow(saturate(1.0 - n.y + tone.w), max(tone.z, 0.01)); c += (rim * r + cap * lin(cap_map.Sample(edge, float2(0.5 + 0.5 * n.x, 0.5 + 0.5 * n.z)).rgb)) * 0.91;
+	c = pow(saturate(c * misc.z), float3(0.4545, 0.4545, 0.4545)); return float4(c, 1.0);
+}
+float4 PLine(Mid v) : TARGET { if (base.Sample(wrap, v.uv).a < misc.x) discard; return float4(pow(saturate(line_rgb * misc.z), float3(0.4545, 0.4545, 0.4545)), 1.0); }
+float4 PFlat(Mid v) : TARGET { return float4(1.0, 1.0, 1.0, 1.0); }
+technique Toon { pass { vertex_shader = VS(v); pixel_shader = PToon(v); } }
+technique Line { pass { vertex_shader = VS(v); pixel_shader = PLine(v); } }
+float4 PHigh(Mid v) : TARGET { if (base.Sample(wrap, v.uv).a < misc.x) discard; return float4(v.at.y, 0.0, 0.0, 1.0); }
+technique High { pass { vertex_shader = VS(v); pixel_shader = PHigh(v); } }
+technique Flat { pass { vertex_shader = VS(v); pixel_shader = PFlat(v); } }

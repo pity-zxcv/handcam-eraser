@@ -13,7 +13,7 @@
 #include <numeric>
 namespace hc {
 constexpr int TW = 52, TH = 62, AX = 26, AY = 24;          // template in half work px and its anchor
-struct Meas { double s = 0, x = 0, y = 0, th = 0; int k = -1, state = 2; };   // state: 0 seen, 1 estimated, 2 lost, 3 maybe lifted, 4 only colour and outline seen
+struct Meas { double s = 0, x = 0, y = 0, th = 0; int k = -1, state = 2; bool line = false; };   // state: 0 seen, 1 estimated, 2 lost, 3 maybe lifted, 4 only colour and outline seen
 
 struct Frame {                                              // one camera image, converted on demand
 	int w = 0, h = 0, fmt = 0; cv::Mat P[3]; float m[16], lo[3], hi[3]; double t = 0; uint64_t ts = 0;
@@ -121,8 +121,10 @@ struct Matcher {
 		each(ks.size(), par, one); for (auto &o : out) if (o.s > best.s) best = o; return best;
 	}
 	// coarse search at quarter size, then verify the best few. near_ = only around p.
+	std::function<bool(const cv::Mat &, Meas &)> everywhere;      // set by the follower: looks for the lines of the mouse in the whole picture
 	Meas search(const cv::Mat &g, const Frame &f, int n, const V2 *p, double th, bool parallel)
 	{
+		if (!p && everywhere) { Meas z; if (everywhere(g, z)) { z.state = 5; return z; } }
 		const int rad = 170; int x0 = 0, y0 = 0; cv::Rect r(0, 0, g.cols, g.rows); std::vector<int> A, ks = coarse;
 		if (p) { r = cv::Rect(cvRound(p->x / 2) - rad, cvRound(p->y / 2) - rad, 2 * rad, 2 * rad) & r; r.x &= ~1; r.y &= ~1; for (int a = -28; a <= 28; a += 7) A.push_back((int)std::clamp(th + a, -45., 45.)); ks = closest(*p, th, 2); }
 		else for (int a = -42; a <= 42; a += 7) A.push_back(a);
@@ -156,8 +158,8 @@ struct Matcher {
 // Keeps the search window on the mouse from frame to frame.
 struct Follower {
 	Matcher &m; const double *A, *w; bool have = false; V2 x; double th = 0, om = 0; int miss = 0, lift = 0, behind = 0; V2 sum; static constexpr double OK = .58, NEAR_ = .42, WEAK = .54;
-	std::future<Meas> job; V2 job_sum; Meas cand; V2 cand_sum; bool sure = false;
-	std::function<Meas(const Frame &, V2, double, int, int)> outline; std::function<Meas(const Frame &)> anywhere; std::function<double(V2, double)> contrast; V2 ob, air, by_counts; bool counted = false; int on = 0, soft = 0, tick = 0; static constexpr double SEEN = .15;   // ob: outline fit minus wheel fit, in the mouse's own axes
+	std::future<Meas> job; V2 job_sum; Meas cand; V2 cand_sum; bool sure = false, stale = false;      // stale: found in a picture some time ago, the mouse may have moved on
+	std::function<Meas(const Frame &, V2, double, int, int)> outline; std::function<Meas(const Frame &)> anywhere; std::function<double(V2, double)> contrast; V2 ob, air, by_counts, flow; bool counted = false; int on = 0, soft = 0, tick = 0; static constexpr double SEEN = .15;   // ob: outline fit minus wheel fit, in the mouse's own axes
 	Follower(Matcher &mm, const double *a, const double *ww) : m(mm), A(a), w(ww) {}
 	~Follower() { if (job.valid()) job.wait(); }
 	// Mouse lost: look for its colour and outline in the whole picture, at once.
@@ -196,22 +198,33 @@ struct Follower {
 		sure = false;
 		if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
 			Meas r = job.get();
+			if (r.state == 5) { V2 v = rot(r.th, move(sum - job_sum)); r.x += v.x; r.y += v.y; r.s = OK + .06; sure = stale = true; cand = {}; ban = {-1e9, -1e9}; return r; }
 			if (r.s >= WEAK) { V2 v = rot(r.th, move(sum - job_sum)); Meas q = m.local(g, {r.x + v.x, r.y + v.y}, r.th, nullptr, 40, 15); if (q.s >= WEAK && m.colour_ok(*f, q) && (q.s >= OK + .04 || agrees(q))) { sure = true; cand = {}; return q; } }
 		}
 		if (!job.valid() && (!p || miss % 8 == 5 || miss == 2)) { job_sum = sum; cv::Mat gg = g; job = std::async(std::launch::async, [this, gg, f] { return m.search(gg, *f, 4, nullptr, 0, false); }); }
 		if (!p) return Meas{}; Meas q = m.search(g, *f, behind > 1 ? 1 : n, p, t0, true);
 		if (q.s >= WEAK && q.s < OK + .04 && m.colour_ok(*f, q) && agrees(q)) sure = true; return q;
 	}
-	Meas step(const cv::Mat &g, const std::shared_ptr<Frame> &f, V2 dc)
+	V2 guess; double guess_th = 0;
+	// Where the counts put it in this picture; accept() keeps the books when the lines were found right there and follow() is not needed.
+	void ahead(V2 dc) { const double t1 = th + .7 * om; const V2 W0{w[0], w[1]}; by_new = x + rot((th + t1) / 2, move(dc)) + rot(t1, W0) - rot(th, W0); air_new = counted && miss == 0 ? x - by_counts : air * .5; guess = by_new; if (len(air_new) > 15) guess = guess + air_new; guess_th = t1; }
+	void accept(V2 dc) { sum = sum + dc; air = air_new; by_counts = by_new; counted = true; flow = guess - x; lift = std::max(0, lift - 1); if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) job.get(); }
+	V2 by_new, air_new;
+	void teach(const std::shared_ptr<Frame> &f, const Meas &q)
 	{
-		sum = sum + dc; if (!have || miss > 45) { counted = false; air = {}; }
+		if (q.state == 0 && q.s >= .6) learn_usual(x, th);
+		if (outline && q.state == 0 && q.s >= .62 && len(flow) < 30 && ++tick % 6 == 0) { Meas o = outline(*f, x, th, 4, 0); V2 e = rot(-th, V2{o.x, o.y} - x); if (o.s >= SEEN && len(e) < 90) { ob = ob + (e - ob) * std::max(.1, 1. / ++on); } }
+	}
+	Meas follow(const cv::Mat &g, const std::shared_ptr<Frame> &f, V2 dc)
+	{
+		sum = sum + dc; flow = {}; guess = x; guess_th = th; if (!have || miss > 45) { counted = false; air = {}; }
 		if (!have || miss > 45) {
 			Meas q = find(g, f, 4, nullptr, 0); if (!sure && rescue(g, f, q)) return q; if (!sure) { miss++; if (have) { q.x = x.x; q.y = x.y; q.th = th; } q.state = 2; q.k = -1; return q; }
 			have = true; x = {q.x, q.y}; th = q.th; om = 0; miss = 0; q.state = 0; return q;
 		}
 		double t1 = th + .7 * om; V2 W0{w[0], w[1]}, pr = x + rot((th + t1) / 2, move(dc)) + rot(t1, W0) - rot(th, W0);
 		// Carried through the air there are no counts: keep going the way the camera saw it move.
-		if (counted && miss == 0) air = x - by_counts; else air = air * .5; by_counts = pr; counted = true; const bool flying = outline && len(air) > 15; if (flying) pr = pr + air; const V2 st = pr - x; double sp = len(st); cv::Mat ker; if (sp > 9) ker = blur(st * (.55 / 2));
+		if (counted && miss == 0) air = x - by_counts; else air = air * .5; by_counts = pr; counted = true; const bool flying = outline && len(air) > 15; if (flying) pr = pr + air; guess = pr; guess_th = t1; const V2 st = pr - x; double sp = len(st); flow = st; cv::Mat ker; if (sp > 9) ker = blur(st * (.55 / 2));
 		const cv::Mat *kp = ker.empty() ? nullptr : &ker; bool tight = miss == 0 && lift == 0 && sp < 30; const double u0 = miss || soft ? usual(pr, t1) : t1; // While the wheel is covered or blurred, the outline goes first and the wheel is only tried at the place it gives.
 		const bool known = pn >= 90 && pe <= 8, shape_first = outline && (soft > 0 || sp > 30 || flying); Meas o; o.s = -9; const double uo = usual(pr, t1); auto by_outline = [&] { o = outline(*f, pr, uo, std::clamp(5 + miss + (int)(sp / 50), 5, 14), known ? 8 : 20); };
 		if (shape_first) by_outline(); const bool skip = o.s >= SEEN; Meas q; q.s = -1; q.x = pr.x; q.y = pr.y; q.th = u0; if (!skip) q = m.local(g, pr, u0, kp, tight ? -36 : 0, miss < 4 ? 9 : 15, true);
@@ -221,7 +234,7 @@ struct Follower {
 		if (!good && outline) {
 			if (!shape_first) by_outline();
 			if (o.s >= SEEN) {
-				V2 c = V2{o.x, o.y} - rot(o.th, ob); double t2 = usual(c, t1 + .75 * std::clamp(o.th - t1, -16., 16.)); Meas r = m.local(g, c, t2, kp, 0, known ? 6 : 12, true);
+				V2 c = V2{o.x, o.y} - rot(o.th, ob); double t2 = usual(c, t1 + .75 * std::clamp(o.th - t1, -16., 16.)); Meas r; r.s = -1; if (sp < (behind > 0 ? 60 : 100)) r = m.local(g, c, t2, kp, 0, known ? 6 : 12, true);   // smeared further than that the wheel is hardly ever found, and looking for it makes the next pictures late
 				if (r.s >= NEAR_ && len(V2{r.x, r.y} - c) < 30) { q = r; good = true; if (len(V2{r.x, r.y} - pr) > gate) lift = std::max(lift, 2); }
 				else {
 					soft++; if (job.valid() || soft % 15 == 14) { Meas z = find(g, f, 0, nullptr, 0); if (sure) { q = z; good = true; lift = std::max(lift, 2); } }
@@ -235,8 +248,6 @@ struct Follower {
 		if (!good) { Meas r = outline ? find(g, f, 0, nullptr, 0) : find(g, f, 3, &pr, t1);    // with an outline to go by, the slow search runs in the background only
 			 bool away = std::hypot(r.x - pr.x, r.y - pr.y) > 150; if (sure || (!outline && r.s >= OK + (away ? .04 : 0))) { q = r; good = true; lift = std::max(lift, 2); } }
 		if (good) { om = miss == 0 ? std::clamp(q.th - th, -6., 6.) : 0; x = {q.x, q.y}; th = q.th; miss = soft = 0; q.state = lift >= 2 ? 3 : 0; lead = along = 0; if (q.s >= OK + .04) ban = {-1e9, -1e9};
-			if (q.state == 0 && q.s >= .6) learn_usual(x, th);
-			if (outline && q.state == 0 && q.s >= .62 && sp < 30 && ++tick % 6 == 0) { Meas o = outline(*f, x, th, 4, 0); V2 e = rot(-th, V2{o.x, o.y} - x); if (o.s >= SEEN && len(e) < 90) { ob = ob + (e - ob) * std::max(.1, 1. / ++on); } }
 			return q; }
 		miss++; om *= .6; x = {std::clamp(pr.x, 0., m.W - 1.), std::clamp(pr.y, 0., m.H - 1.)}; th = std::clamp(t1, -58., 58.); q.x = x.x; q.y = x.y; q.th = th; q.k = -1; q.state = miss <= 45 && !ghost ? 1 : 2; return q;
 	}

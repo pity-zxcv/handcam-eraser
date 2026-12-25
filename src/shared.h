@@ -5,11 +5,12 @@
 #include <cmath>
 #include <atomic>
 namespace hc {
-constexpr uint32_t MAGIC = 0x32434348, VERSION = 3, SLOTS = 12, SLOT_SIZE = 9u << 20, PIXELS = 512, MAXEX = 16, NHIST = 14, NRAW = 1u << 15, LX = 24, LY = 20;
+constexpr uint32_t MAGIC = 0x32434348, VERSION = 6, SLOTS = 12, SLOT_SIZE = 9u << 20, PIXELS = 512, MAXEX = 24, NHIST = 14, NRAW = 1u << 15, LX = 24, LY = 20;
 enum Cmd : uint32_t { CMD_NONE, CMD_EMPTY, CMD_PLACE, CMD_FINISH, CMD_CANCEL };
 enum Phase : uint32_t { P_NOPROFILE, P_RUN, P_EMPTY, P_PLACE, P_BUILD, P_ERROR };
 struct RawEv { double t, x, y; };                       // seconds, cumulative counts
-struct State { double t, x, y, th, cx, cy; };           // capture time, sensor position (px), angle (deg), counts at t
+struct ClickEv { double t; uint32_t down; };            // left 1, right 2: buttons held from t on. Written only while a 3D hand with moving fingers is shown
+struct State { double t, x, y, th, cx, cy, air, off; };  // capture time, sensor position (px), angle (deg), counts at t; px the counts missed since the state before (carried through the air); how far the position may be off, px
 struct Estimate {
 	uint32_t n, tracked;
 	State s[NHIST];                                 // oldest first; smoothed
@@ -26,6 +27,7 @@ struct Head {
 	char status[512], profile[520];                 // UTF-8
 	Estimate est;
 	RawEv raw[NRAW];
+	std::atomic<uint32_t> want_clicks; std::atomic<uint64_t> click_n; ClickEv click[64];
 };
 struct Slot {
 	std::atomic<uint64_t> seq;

@@ -74,3 +74,19 @@ EXPORTS
     gs_texture_get_height
     obs_properties_add_path
     obs_properties_add_color
+    bmalloc
+    gs_vertexbuffer_create
+    gs_vertexbuffer_destroy
+    gs_indexbuffer_create
+    gs_indexbuffer_destroy
+    gs_load_vertexbuffer
+    gs_load_indexbuffer
+    gs_draw
+    gs_effect_set_val
+    gs_effect_update_params
+    gs_enable_depth_test
+    gs_depth_function
+    gs_set_cull_mode
+    gs_get_cull_mode
+    gs_enable_color
+    obs_data_set_default_bool

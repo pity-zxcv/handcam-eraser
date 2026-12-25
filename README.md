@@ -1,6 +1,6 @@
 # Handcam Eraser
 
-An OBS Studio filter that makes **your hand and arm see-through, or removes them,** in a mouse camera so viewers can see the mouse moving.
+An OBS Studio filter that makes **your hand and arm see-through, or removes them,** in a mouse camera so viewers can see the mouse moving. It can also put **the right hand and arm of a VRM avatar** on the mouse instead.
 
 [日本語](README.ja.md)
 
@@ -10,12 +10,15 @@ Real Valorant play. Left: the camera. Middle: hand and arm at 45 %. Right: 0 %. 
 
 - **Hand and arm opacity from 0 to 100 %**, set separately (0 % removes them)
 - Optional arrow and trail that show the mouse motion, starting at the sensor. Sliders set where the sensor is
-- One OBS filter. No Python and no AI model to install
+- **VRM 0.x / 1.0:** hides your real hand and arm and puts the hand of your avatar on the mouse (no model is included)
+- One OBS filter. No Python and nothing else to install. The AI used for setup is included and runs on your PC, only during setup
 - Nothing leaves your PC and nothing is recorded
 
 ## How it works
 
-You first take pictures of the empty pad and of the mouse without your hand. While running, the filter finds the position and angle of the mouse from the pattern around the wheel, the colour and outline of the mouse, and Raw Input. **The live camera picture stays the base; only the hand and arm are blended towards a picture without a hand.** At 0 %, the mouse is drawn from the registered photos.
+You first take pictures of the empty pad and of the mouse without your hand. A small segmentation network (MobileSAM, included) finds the outline of the mouse in each photo. From all photos together, a simple solid model of the mouse and the angle of the camera are worked out.
+
+While running, the filter finds the position and angle of the mouse from the pattern around the wheel, the colour and outline of the mouse, the lines of the solid model (such as the gap between the buttons) and Raw Input. **The live camera picture stays the base; only the hand and arm are blended towards a picture without a hand.** At 0 %, the mouse is drawn from the registered photos, shaped by the solid model.
 
 ## Requirements
 
@@ -23,18 +26,51 @@ You first take pictures of the empty pad and of the mouse without your hand. Whi
 - OBS Studio 30.2 or newer (tested on 30.2.3)
 - A fixed camera looking down at the mouse, 60 fps recommended, **with the wheel area not covered by your hand**
 
-## Install
+## Install and update
 
-1. Download the zip from [Releases](https://github.com/pity-zxcv/handcam-eraser/releases/latest). Extract the **whole** zip, close OBS and run `install.bat`.
-2. In OBS, right-click the camera > Filters > "+" under Audio/Video Filters > "Hand Eraser (show only the mouse)".
-3. If a monitor is in view, cover it with the pass-through area first.
-4. Press "Start setup", **take the mouse and your hands out of view** and wait.
-5. When the picture flashes green, put the mouse down the way you normally use it and let go. At each flash, move it to another place and angle (up to about 30 degrees either way). After 12 photos it finishes by itself (about 10 seconds of computing).
-6. Use the mouse normally for a few seconds; camera delay and mouse sensitivity are calibrated automatically.
+1. Download the zip (about 30 MB) from [Releases](https://github.com/pity-zxcv/handcam-eraser/releases/latest) and extract the **whole** zip.
+2. Close OBS and run `install.bat`.
+3. In OBS, right-click the camera > Filters > "+" under Audio/Video Filters > "Hand Eraser (show only the mouse)".
+
+To update, do steps 1 and 2. Your filter and your previous registration keep working, but registering again in the new setup window is recommended because the outlines are more accurate.
+
+## Register your mouse
 
 > The live picture, including your hand, is shown during setup. Do this **before** you start streaming.
 
+1. Press "Open the setup window" in the filter. It has three steps: bare pad, photos, check.
+2. If a monitor or anything else that moves is in view, press "Leave out areas" first and mark it (see below).
+3. Take the mouse and your hands out of view and press "Shoot". The bare pad is photographed.
+4. Put the mouse roughly where the dotted shape is. Its place and angle (straight, about 20 and 40 degrees to either side) change every time. If you cannot put it there, press "Another place".
+5. Press "Shoot" or Space and **take your hand out of view within 2 seconds**. Nothing is photographed unless you press it.
+6. The outline that was found is drawn on each photo at once. Click a photo to enlarge it and delete bad ones with the x. Green is OK, yellow is used but should be checked, red is not used. The number of photos starts at 16 and can be set from 5 to 24 with "-" and "+".
+7. Press "Build", check the result and press "Use this". The previous registration is kept until then. The first time a new registration is used, building the solid model takes 5 to 10 seconds.
+8. Use the mouse normally for a few seconds; camera delay and mouse sensitivity are calibrated automatically.
+
 Repeat the setup after changing the camera, pad, mouse, lighting or exposure. Fixed exposure, white balance and focus are recommended.
+
+### Areas to leave out
+
+Drag over monitors, cloths, spare mice and so on; you can mark several. The camera picture stays as it is there and the mouse is never looked for. Drag a corner dot to reshape, the inside to move, and press the x to delete.
+
+- **Always mark a monitor that shows moving pictures.** Everything you do not mark becomes a still picture
+- **Do not mark places your hand passes.** Your hand would be visible there
+- To change only the areas of an existing registration, mark them and press "Apply to the present registration"
+
+## Hand of a 3D model (VRM)
+
+<!--VRM_MEDIA-->
+
+1. Register your mouse first.
+2. In the group "Hand of a 3D model (VRM)", tick "Enable" and choose the file under "Model (.vrm)".
+3. Choose the grip: palm, claw or fingertip.
+4. If the hand is off, adjust size, position, height, direction and wrist angle. "Elbow position: right" changes the direction of the arm.
+5. Tick "Move the fingers on clicks" if you like.
+
+- The hand follows the position and angle of the mouse. **Your real finger movements are not read from the camera**; the fingers keep the chosen grip
+- Right hand only. No VRM file is included; check the terms of the model you use
+- While it is on, the extra wait is at least 0.1 s so that fast motion is matched correctly. Only this picture is delayed, not your game
+- Your real hand and arm are hidden whatever the opacity settings are. As with 0 %, a fingertip or sleeve can appear for a moment while the position is lost
 
 ## Matching the game video
 
@@ -65,7 +101,7 @@ The white dot is the sensor, the arrow shows direction and speed, and the line i
 
 ## Accuracy
 
-Measured on four recordings of real Valorant play (30 s each, white mouse, 60 fps, one setup) against a separate image recognition model that finds the front of the mouse. That reference is itself a few px off (the mouse is about 230 px wide).
+Position, measured with 3.1.0 on four recordings of real Valorant play (30 s each, white mouse, 60 fps, one setup) against a separate image recognition model that finds the front of the mouse. That reference is itself a few px off (the mouse is about 230 px wide).
 
 | | 2.2.0 | 3.1.0 |
 |---|---|---|
@@ -74,6 +110,8 @@ Measured on four recordings of real Valorant play (30 s each, white mouse, 60 fp
 | Position unknown | 1–15 % | 0–4 % |
 
 This is the position measured in each camera frame. What is drawn can be further off in fast flicks and in the air (with 33 ms, more than 60 px off in about 16 % of fast-flick frames and 7 % of airborne frames).
+
+Angle, 3.3.0: in quick turns, 90 % of the frames were within about 0.6 degrees, compared with about 10 degrees in the development build before the solid model (45 s of real play, one setup). The reference is the tracker's own measurement of the lines on the mouse, so take it as a rough guide.
 
 ## Sensor position and motion arrow
 
@@ -97,6 +135,7 @@ Measured on a Ryzen 9 9900X and Radeon RX 9070 XT. The effect on game frame rate
 | Hand removed or see-through | about 0.14 ms (slow frames about 0.4 ms) | tracker: about 1 core |
 | With arrow, 5 s trail and crosshair | about 0.16 ms | same + about 0.1 ms per frame |
 | With another picture as well | about 0.20 ms | same |
+| Hand of a 3D model (about 260,000 triangles) | about 0.5 ms | (only GPU measured) |
 
 ## Limitations
 
@@ -111,7 +150,10 @@ Measured on a Ryzen 9 9900X and Radeon RX 9070 XT. The effect on game frame rate
 
 | Symptom | Try |
 |---|---|
-| "The picture keeps changing" during setup | Cover monitors with the pass-through area; check for flickering light |
+| "A part needed for setup could not be loaded" | Extract the whole zip and install again. If that does not help, update the Microsoft Visual C++ Redistributable (x64) |
+| "No mouse found" | Check that the mouse is on the pad and not inside an area left out; adjust the light |
+| Your hand stays visible in one place | Check whether that place is inside an area left out |
+| "Cannot be used" next to the VRM model | Check that the file is a VRM model |
 | "Could not recognise the front" | More light, less glare, or choose the direction of the mouse manually |
 | Black picture | The camera resolution differs from the registered one, or the profile is damaged. Check the status line and register again |
 | The mouse often disappears | Faster shutter and more light; make sure the wheel area is visible |
@@ -121,7 +163,7 @@ The OBS log contains a line starting with `[handcam-eraser]` every minute.
 
 ## Privacy
 
-- `handcam-tracker.exe` reads mouse movement only, never the keyboard, and has no network code
+- `handcam-tracker.exe` reads mouse movement only. While "Move the fingers on clicks" is on, it also reads when the left and right buttons are pressed, without storing it. It never reads the keyboard and has no network code
 - Only the profile (pictures of pad and mouse) and calibration numbers are saved, in `%APPDATA%\obs-studio\plugin_config\handcam-eraser`
 - **A profile (`.hcp`) contains pictures of your desk.** Do not attach it to public bug reports unless you are fine with that
 - It does not touch games or send input. Compatibility with every anti-cheat has not been checked
@@ -134,7 +176,7 @@ Install Visual Studio 2022 or newer (C++ and CMake) and git, then run:
 ./build.ps1
 ```
 
-The zip appears in `.build\dist`. The first run builds OpenCV and takes several minutes.
+The zip appears in `.build\dist`. The first run builds OpenCV, downloads ONNX Runtime and the setup network, and takes several minutes.
 
 ## License
 

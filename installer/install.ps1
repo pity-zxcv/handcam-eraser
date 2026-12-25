@@ -13,6 +13,6 @@ try {
   Get-ChildItem $src -Recurse -File | Unblock-File
   New-Item -ItemType Directory -Force $Target -ErrorAction Stop | Out-Null
   Copy-Item "$src\*" $Target -Recurse -Force -ErrorAction Stop
-  foreach ($f in 'handcam-eraser.dll', 'handcam-tracker.exe') { if ((Get-FileHash "$src\bin\64bit\$f").Hash -ne (Get-FileHash "$Target\bin\64bit\$f").Hash) { throw "$f was not copied correctly" } }
+  foreach ($f in 'bin\64bit\handcam-eraser.dll', 'bin\64bit\handcam-tracker.exe', 'data\ml\onnxruntime.dll', 'data\ml\enc.onnx', 'data\ml\dec.onnx') { if ((Get-FileHash "$src\$f").Hash -ne (Get-FileHash "$Target\$f").Hash) { throw "$f was not copied correctly" } }
   Say '入りました。OBS を起動し、カメラを右クリック →「フィルタ」→ 効果フィルタではなく「音声/映像フィルタ」の「+」→「手消し」を追加してください。' 'Installed. Start OBS, right-click your camera > Filters > "+" under Audio/Video Filters > "Hand Eraser".' Green
 } catch { Say "失敗しました: $_" "Failed: $_" Red; exit 1 }
