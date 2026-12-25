@@ -59,7 +59,9 @@ Drag over monitors, cloths, spare mice and so on; you can mark several. The came
 
 ## Hand of a 3D model (VRM)
 
-<!--VRM_MEDIA-->
+![Left: the camera. Right: the hand of a VRM model](https://raw.githubusercontent.com/pity-zxcv/handcam-eraser/main/docs/vrm.webp)
+
+Left: the camera. Right: the filter with a VRM model. [Watch the 16 s video (60 fps, no sound)](https://github.com/pity-zxcv/handcam-eraser/releases/download/v3.3.0/handcam-eraser-vrm-demo.mp4)
 
 1. Register your mouse first.
 2. In the group "Hand of a 3D model (VRM)", tick "Enable" and choose the file under "Model (.vrm)".

@@ -77,7 +77,9 @@ Valorant を実際にプレイしたときの映像です。左がカメラの�
 
 ## 3Dモデルの手 (VRM) を使う
 
-<!--VRM_MEDIA-->
+![左がカメラの映像、右がVRMの手](https://raw.githubusercontent.com/pity-zxcv/handcam-eraser/main/docs/vrm.webp)
+
+左がカメラの映像、右がフィルターを通した映像です。[16秒の動画を見る（60 fps、音声なし）](https://github.com/pity-zxcv/handcam-eraser/releases/download/v3.3.0/handcam-eraser-vrm-demo.mp4)
 
 VRM 0.x / 1.0 のモデルを選ぶと、本物の手と腕を消し、モデルの右手と腕をマウスに乗せます。手はマウスの位置と傾きに付いて動きます。
 
