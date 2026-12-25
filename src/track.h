@@ -45,7 +45,7 @@ inline double para(double a, double b, double c) { double d = a - 2 * b + c; ret
 
 struct Matcher {
 	struct Item { cv::Mat ft, gray; V2 arc, at; double th; cv::Vec3f col[5]; };
-	std::vector<Item> it; cv::Mat plate_ft, mask, plate; cv::Matx23d inv; int W = 0, H = 0, morph = cv::MORPH_BLACKHAT; cv::Mat tone; std::vector<int> coarse;
+	std::vector<Item> it; cv::Mat plate_ft, mask, plate, bare; cv::Matx23d inv; int W = 0, H = 0, morph = cv::MORPH_BLACKHAT; cv::Mat tone; std::vector<int> coarse;
 	std::vector<cv::Rect> blocks; std::map<int, cv::Mat> cache; std::mutex mu; cv::Mat el = cv::Mat::ones(13, 13, CV_8U);
 	static constexpr double PU[5][2] = {{-48, -12}, {48, -12}, {-25, -28}, {25, -28}, {-65, 12}};
 
@@ -57,7 +57,7 @@ struct Matcher {
 	{
 		W = p.W; H = p.H; set_mode(p.tophat); cv::Matx23d M(p.M); cv::invertAffineTransform(M, inv); it.clear(); cache.clear();
 		cv::Mat bgra(H, W, CV_8UC4, (void *)p.plate.d.data()), g, a; cv::cvtColor(bgra, plate, cv::COLOR_BGRA2BGR); cv::cvtColor(plate, g, cv::COLOR_BGR2GRAY); cv::resize(g, g, {}, .5, .5, cv::INTER_AREA);
-		cv::dilate(feature(g), plate_ft, cv::Mat::ones(3, 3, CV_8U)); cv::extractChannel(bgra, a, 3); cv::resize(a, a, {}, .5, .5, cv::INTER_AREA); cv::dilate(a > 100, mask, cv::Mat::ones(15, 15, CV_8U));
+		cv::GaussianBlur(g, bare, {0, 0}, 2); cv::resize(bare, bare, {}, .5, .5, cv::INTER_AREA); cv::dilate(feature(g), plate_ft, cv::Mat::ones(3, 3, CV_8U)); cv::extractChannel(bgra, a, 3); cv::resize(a, a, {}, .5, .5, cv::INTER_AREA); cv::dilate(a > 100, mask, cv::Mat::ones(15, 15, CV_8U));
 		for (auto &e : p.ex) {
 			Item i; cv::Mat c(e.img.h, e.img.w, CV_8UC4, (void *)e.img.d.data()), b, gr; cv::cvtColor(c, b, cv::COLOR_BGRA2BGR); cv::cvtColor(b, gr, cv::COLOR_BGR2GRAY);
 			cv::copyMakeBorder(gr, gr, 0, gr.rows & 1, 0, gr.cols & 1, cv::BORDER_REPLICATE); cv::resize(gr, i.gray, {}, .5, .5, cv::INTER_AREA); i.ft = feature(i.gray); i.arc = {e.cx / 2., e.cy / 2.}; i.at = {e.ax, e.ay}; i.th = e.th;
@@ -75,7 +75,7 @@ struct Matcher {
 		cv::Mat y = f.luma(), o; cv::Matx22d R(inv(0, 0) * 2, inv(0, 1) * 2, inv(1, 0) * 2, inv(1, 1) * 2); double step = std::hypot(R(0, 0), R(1, 0));
 		if (step > 1.5) { int k = (int)step | 1; cv::blur(y, y, {k, k}); }
 		cv::Matx23d m(R(0, 0), R(0, 1), inv(0, 2) + (R(0, 0) + R(0, 1)) / 2 - .5, R(1, 0), R(1, 1), inv(1, 2) + (R(1, 0) + R(1, 1)) / 2 - .5);
-		cv::warpAffine(y, o, m, {W / 2, H / 2}, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REPLICATE); return o;
+		o.create(H / 2, W / 2, CV_8U); each(4, true, [&](size_t i) { const int a = o.rows * (int)i / 4, b = o.rows * ((int)i + 1) / 4; cv::Matx23d k = m; k(0, 2) += k(0, 1) * a; k(1, 2) += k(1, 1) * a; cv::Mat z = o.rowRange(a, b); cv::warpAffine(y, z, k, z.size(), cv::INTER_LINEAR | cv::WARP_INVERSE_MAP, cv::BORDER_REPLICATE); }); return o;
 	}
 	cv::Vec3f sample(const Frame &f, double x, double y) const { x += .5; y += .5; return f.bgr((int)std::floor(inv(0, 0) * x + inv(0, 1) * y + inv(0, 2)), (int)std::floor(inv(1, 0) * x + inv(1, 1) * y + inv(1, 2))); }
 	bool colour_ok(const Frame &f, const Meas &q) const      // same colours as the registered photo, not skin or pad artwork
@@ -110,10 +110,10 @@ struct Matcher {
 		auto one = [&](size_t idx) {
 			int k = ks[idx]; Meas &best = out[idx];
 			struct R { double v; cv::Point l; cv::Mat r; }; std::map<int, R> res;
-			auto run = [&](int a) { if (res.count(a) || a < -60 || a > 60) return; R o; cv::matchTemplate(ft, templ(k, a, ker), o.r, cv::TM_CCOEFF_NORMED); o.r = o.r.mul(wt); cv::minMaxLoc(o.r, nullptr, &o.v, nullptr, &o.l); res[a] = o; };
+			auto run = [&](std::vector<int> A) { A.erase(std::remove_if(A.begin(), A.end(), [&](int a) { return res.count(a) || a < -60 || a > 60; }), A.end()); std::vector<R> O(A.size()); const size_t parts = par && ker ? std::min<size_t>(3, A.size()) : 1; each(parts, par, [&](size_t j) { for (size_t i = j; i < A.size(); i += parts) { R &o = O[i]; cv::matchTemplate(ft, templ(k, A[i], ker), o.r, cv::TM_CCOEFF_NORMED); o.r = o.r.mul(wt); cv::minMaxLoc(o.r, nullptr, &o.v, nullptr, &o.l); } }); for (size_t i = 0; i < A.size(); i++) res[A[i]] = O[i]; };
 			auto top = [&] { int b = res.begin()->first; for (auto &q : res) if (q.second.v > res[b].v) b = q.first; return b; };
-			int c = cvRound(th0); for (int a = c - span; a <= c + span; a += 3) run(a); if (res.empty()) return;
-			int b = top(); for (int a = b - 2; a <= b + 2; a++) run(a); b = top(); R &q = res[b]; int i = q.l.x, j = q.l.y; double v = q.v, dx = 0, dy = 0, da = 0;
+			int c = cvRound(th0); std::vector<int> A; for (int a = c - span; a <= c + span; a += 3) A.push_back(a); run(A); if (res.empty()) return;
+			int b = top(); run({b - 2, b - 1, b, b + 1, b + 2}); b = top(); R &q = res[b]; int i = q.l.x, j = q.l.y; double v = q.v, dx = 0, dy = 0, da = 0;
 			if (i > 0 && i < q.r.cols - 1) dx = para(q.r.at<float>(j, i - 1), v, q.r.at<float>(j, i + 1)); if (j > 0 && j < q.r.rows - 1) dy = para(q.r.at<float>(j - 1, i), v, q.r.at<float>(j + 1, i));
 			if (res.count(b - 1) && res.count(b + 1)) da = para(res[b - 1].v, v, res[b + 1].v);
 			if (v > best.s) { best.s = v; best.x = 2 * (x + i + dx + AX); best.y = 2 * (y + j + dy + AY); best.th = b + da; best.k = k; }
@@ -159,7 +159,9 @@ struct Matcher {
 struct Follower {
 	Matcher &m; const double *A, *w; bool have = false; V2 x; double th = 0, om = 0; int miss = 0, lift = 0, behind = 0; V2 sum; static constexpr double OK = .58, NEAR_ = .42, WEAK = .54;
 	std::future<Meas> job; V2 job_sum; Meas cand; V2 cand_sum; bool sure = false, stale = false;      // stale: found in a picture some time ago, the mouse may have moved on
-	std::function<Meas(const Frame &, V2, double, int, int)> outline; std::function<Meas(const Frame &)> anywhere; std::function<double(V2, double)> contrast; V2 ob, air, by_counts, flow; bool counted = false; int on = 0, soft = 0, tick = 0; static constexpr double SEEN = .15;   // ob: outline fit minus wheel fit, in the mouse's own axes
+	// ob: outline fit minus wheel fit, in the mouse's own axes
+	std::function<Meas(const Frame &, V2, double, int, int)> outline; std::function<Meas(const Frame &)> anywhere; std::function<double(V2, double)> contrast; V2 ob, air, by_counts, flow; bool counted = false; int on = 0, soft = 0, tick = 0; double since = 0; static constexpr double SEEN = .15, HOLD = 2, FAINT = .9;   // seconds, not pictures: a faster computer must not give up sooner
+	double away(double t) const { return miss ? t - since : 0; }      // how long nothing of it was seen
 	Follower(Matcher &mm, const double *a, const double *ww) : m(mm), A(a), w(ww) {}
 	~Follower() { if (job.valid()) job.wait(); }
 	// Mouse lost: look for its colour and outline in the whole picture, at once.
@@ -168,7 +170,7 @@ struct Follower {
 		if (!anywhere) return false; Meas r = anywhere(*f); if (r.s < (have ? .03 : .10)) return false;
 		Meas o = outline(*f, {r.x, r.y}, usual({r.x, r.y}, r.th), 6, pn < 90 || pe > 8 ? 16 : 8); if (banned({o.x, o.y})) return false; o.th = usual({o.x, o.y}, o.th);
 		// where the mouse looks much like the pad, little evidence is normal: accept it within reach of the last place
-		if (o.s < SEEN + .02 && !(have && miss < 20 && o.s > .045 && contrast({o.x, o.y}, o.th) > .5 && len(V2{o.x, o.y} - x) < 260 + 60 * miss)) return false;
+		if (o.s < SEEN + .02 && !(have && away(f->t) < FAINT && o.s > .045 && contrast({o.x, o.y}, o.th) > .5 && len(V2{o.x, o.y} - x) < 260 + 60 * miss)) return false;
 		V2 c = V2{o.x, o.y} - rot(o.th, ob); Meas z = m.local(g, c, o.th, nullptr, 20, 9, true); if (z.s >= OK && len(V2{z.x, z.y} - c) < 60 && m.colour_ok(*f, z)) { q = z; q.state = 0; } else { q = o; q.x = c.x; q.y = c.y; q.state = 4; }
 		have = true; x = {q.x, q.y}; th = q.th; om = 0; miss = 0; lift = 2; soft = 1; cand = {}; return true;
 	}
@@ -178,10 +180,11 @@ struct Follower {
 	double usual(V2 p, double other) const { if (pn < 90 || pe > 8) return other; cv::Vec3d c; cv::Matx33d a = pa + cv::Matx33d::diag({.02, .5, .5}); if (!cv::solve(a, pb, c, cv::DECOMP_CHOLESKY)) return other; return std::clamp(c.dot(at(p)), -50., 50.); }
 	void learn_usual(V2 p, double a) { if (pn >= 90 || pn % 10 == 9) pe += .02 * (std::min(30., std::abs(usual(p, a) - a)) - pe); if (pn < 90) pe = 5; cv::Vec3d v = at(p); pa = pa * .995 + v * v.t(); pb = pb * .995 + v * a; pn++; }
 	// The pad stands still: a "mouse" that stays put while the counts say it moves is a piece of the background. Avoid that place until the wheel is seen again.
+	bool same = false;      // the camera sent the last picture once more: standing still in it means nothing
 	double lead = 0, along = 0; V2 ban{-1e9, -1e9};
-	bool follows(V2 d, V2 u) { double l = len(u); if (l < 3) return true; lead += l; along += std::min(l, (d.x * u.x + d.y * u.y) / l); if (lead > 250) { bool ok = along > .35 * lead; lead = along = 0; if (!ok) { ban = x; return false; } } return true; }
+	bool follows(V2 d, V2 u) { double l = len(u); if (l < 3 || same) return true; lead += l; along += std::min(l, (d.x * u.x + d.y * u.y) / l); if (lead > 250) { bool ok = along > .35 * lead; lead = along = 0; if (!ok) { ban = x; return false; } } return true; }
 	bool banned(V2 p) const { return len(p - ban) < 220; }
-	void reset() { have = false; miss = lift = soft = 0; om = 0; cand = {}; }
+	void reset() { have = false; miss = lift = soft = 0; om = 0; cand = {}; last_g.release(); step = {}; }
 	// A weak match counts once it has travelled with the mouse counts; hands and pad artwork that merely look alike do not.
 	bool agrees(const Meas &q)
 	{
@@ -207,9 +210,25 @@ struct Follower {
 	}
 	V2 guess; double guess_th = 0;
 	// Where the counts put it in this picture; accept() keeps the books when the lines were found right there and follow() is not needed.
-	void ahead(V2 dc) { const double t1 = th + .7 * om; const V2 W0{w[0], w[1]}; by_new = x + rot((th + t1) / 2, move(dc)) + rot(t1, W0) - rot(th, W0); air_new = counted && miss == 0 ? x - by_counts : air * .5; guess = by_new; if (len(air_new) > 15) guess = guess + air_new; guess_th = t1; }
+	void ahead(const cv::Mat &g, double t, V2 dc) { const double t1 = th + .7 * om; const V2 W0{w[0], w[1]}; by_new = x + rot((th + t1) / 2, move(dc)) + rot(t1, W0) - rot(th, W0); air_new = counted && miss == 0 ? x - by_counts : air * .5; if (carried(g, t, by_new - x, air_new)) air_new = moved - (by_new - x); guess = by_new; if (len(air_new) > 15) guess = guess + air_new; guess_th = t1; }
 	void accept(V2 dc) { sum = sum + dc; air = air_new; by_counts = by_new; counted = true; flow = guess - x; lift = std::max(0, lift - 1); if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) job.get(); }
 	V2 by_new, air_new;
+	// In the air there are no counts. What hand and mouse looked like in the last picture (without the pad: that stands still) is looked for in this one: so far they moved.
+	cv::Mat last_g; V2 step, x_old; double seen_t = -1; bool moved_ok = false; V2 moved;
+	void keep(const cv::Mat &g) { if (miss == 0 && have) { if (!same) step = last_g.empty() ? V2{} : x - x_old; x_old = x; last_g = g; } else last_g.release(); }
+	bool carried(const cv::Mat &g, double t, V2 counts, V2 was)
+	{
+		if (!outline || !have || miss || last_g.empty()) return false; if (len(was) < 6 && !(len(step) > 8 && len(counts) < .6 * len(step))) return false; if (t == seen_t) return moved_ok; seen_t = t; moved_ok = false;
+		const int N = 44, L = 20, B = 40, cx = cvRound(x.x / 4), cy = cvRound(x.y / 4); auto cut = [](const cv::Mat &half, cv::Rect r) { cv::Rect in(0, 0, half.cols / 2, half.rows / 2), k = r & in; cv::Mat o; if (k.area() < 1) return o; cv::resize(half(cv::Rect(k.x * 2, k.y * 2, k.width * 2, k.height * 2)), o, k.size(), 0, 0, cv::INTER_AREA); cv::copyMakeBorder(o, o, k.y - r.y, r.br().y - k.br().y, k.x - r.x, r.br().x - k.br().x, cv::BORDER_REPLICATE); return o; };
+		const cv::Rect r(cx - N, cy - N, 2 * N, 2 * N + L), R(r.x - B, r.y - B, r.width + 2 * B, r.height + 2 * B), P(0, 0, m.bare.cols, m.bare.rows), rp = r & P; cv::Mat a = cut(last_g, r), b = cut(g, R), s, k; if (a.empty() || b.empty() || rp.area() < r.area() / 3) return false;
+		cv::Mat pad; cv::copyMakeBorder(m.bare(rp), pad, rp.y - r.y, r.br().y - rp.br().y, rp.x - r.x, r.br().x - rp.br().x, cv::BORDER_REPLICATE); cv::GaussianBlur(a, s, {0, 0}, 1); k = cv::Mat::zeros(a.size(), CV_8U);
+		for (int y = 0; y < a.rows; y++) for (int i = 0; i < a.cols; i++) { const float u = s.at<uchar>(y, i) + 10.f, v = pad.at<uchar>(y, i) + 10.f; k.at<uchar>(y, i) = a.at<uchar>(y, i) >= 45 && (u > 1.35f * v || v > 1.35f * u) ? 255 : 0; }
+		cv::morphologyEx(k, k, cv::MORPH_OPEN, cv::Mat::ones(5, 5, CV_8U)); cv::Mat lb, st, ce; int n = cv::connectedComponentsWithStats(k, lb, st, ce), top = 0; for (int i = 1; i < n; i++) if (!top || st.at<int>(i, cv::CC_STAT_AREA) > st.at<int>(top, cv::CC_STAT_AREA)) top = i; if (!top || st.at<int>(top, cv::CC_STAT_AREA) < 250) return false;
+		auto best = [](const cv::Mat &z, const cv::Mat &t, const cv::Mat &w, cv::Mat &o, cv::Point &l) { cv::matchTemplate(z, t, o, cv::TM_CCOEFF_NORMED, w); cv::patchNaNs(o, -1); for (int y = 0; y < o.rows; y++) for (int i = 0; i < o.cols; i++) if (!(std::abs(o.at<float>(y, i)) <= 1.01f)) o.at<float>(y, i) = -1; double v; cv::minMaxLoc(o, nullptr, &v, nullptr, &l); return v; };
+		cv::Mat w, a2, b2, w2, o; cv::Mat(lb == top).convertTo(w, CV_32F, 1 / 255.); a.convertTo(a, CV_32F); b.convertTo(b, CV_32F); cv::resize(a, a2, {}, .5, .5, cv::INTER_AREA); cv::resize(b, b2, {}, .5, .5, cv::INTER_AREA); cv::resize(w, w2, {}, .5, .5, cv::INTER_AREA); w2 = w2 > .6; w2.convertTo(w2, CV_32F, 1 / 255.); if (cv::countNonZero(w2) < 50) return false;
+		cv::Point l; best(b2, a2, w2, o, l); const cv::Rect f = cv::Rect(2 * l.x - 3, 2 * l.y - 3, a.cols + 6, a.rows + 6) & cv::Rect(0, 0, b.cols, b.rows); const cv::Point c = f.tl(); const double v = best(b(f), a, w, o, l); if (v < .85) return false;
+		const double dx = l.x > 0 && l.x < o.cols - 1 ? para(o.at<float>(l.y, l.x - 1), v, o.at<float>(l.y, l.x + 1)) : 0, dy = l.y > 0 && l.y < o.rows - 1 ? para(o.at<float>(l.y - 1, l.x), v, o.at<float>(l.y + 1, l.x)) : 0; moved = {4 * (c.x + l.x - B + dx), 4 * (c.y + l.y - B + dy)}; return moved_ok = true;
+	}
 	void teach(const std::shared_ptr<Frame> &f, const Meas &q)
 	{
 		if (q.state == 0 && q.s >= .6) learn_usual(x, th);
@@ -217,14 +236,14 @@ struct Follower {
 	}
 	Meas follow(const cv::Mat &g, const std::shared_ptr<Frame> &f, V2 dc)
 	{
-		sum = sum + dc; flow = {}; guess = x; guess_th = th; if (!have || miss > 45) { counted = false; air = {}; }
-		if (!have || miss > 45) {
-			Meas q = find(g, f, 4, nullptr, 0); if (!sure && rescue(g, f, q)) return q; if (!sure) { miss++; if (have) { q.x = x.x; q.y = x.y; q.th = th; } q.state = 2; q.k = -1; return q; }
+		sum = sum + dc; flow = {}; guess = x; guess_th = th; const bool lost = !have || away(f->t) > HOLD; if (lost) { counted = false; air = {}; }
+		if (lost) {
+			Meas q = find(g, f, 4, nullptr, 0); if (!sure && rescue(g, f, q)) return q; if (!sure) { if (!miss++) since = f->t; if (have) { q.x = x.x; q.y = x.y; q.th = th; } q.state = 2; q.k = -1; return q; }
 			have = true; x = {q.x, q.y}; th = q.th; om = 0; miss = 0; q.state = 0; return q;
 		}
 		double t1 = th + .7 * om; V2 W0{w[0], w[1]}, pr = x + rot((th + t1) / 2, move(dc)) + rot(t1, W0) - rot(th, W0);
 		// Carried through the air there are no counts: keep going the way the camera saw it move.
-		if (counted && miss == 0) air = x - by_counts; else air = air * .5; by_counts = pr; counted = true; const bool flying = outline && len(air) > 15; if (flying) pr = pr + air; guess = pr; guess_th = t1; const V2 st = pr - x; double sp = len(st); flow = st; cv::Mat ker; if (sp > 9) ker = blur(st * (.55 / 2));
+		if (counted && miss == 0) air = x - by_counts; else air = air * .5; if (carried(g, f->t, pr - x, air)) air = moved - (pr - x); by_counts = pr; counted = true; const bool flying = outline && len(air) > 15; if (flying) pr = pr + air; guess = pr; guess_th = t1; const V2 st = pr - x; double sp = len(st); flow = st; cv::Mat ker; if (sp > 9) ker = blur(st * (.55 / 2));
 		const cv::Mat *kp = ker.empty() ? nullptr : &ker; bool tight = miss == 0 && lift == 0 && sp < 30; const double u0 = miss || soft ? usual(pr, t1) : t1; // While the wheel is covered or blurred, the outline goes first and the wheel is only tried at the place it gives.
 		const bool known = pn >= 90 && pe <= 8, shape_first = outline && (soft > 0 || sp > 30 || flying); Meas o; o.s = -9; const double uo = usual(pr, t1); auto by_outline = [&] { o = outline(*f, pr, uo, std::clamp(5 + miss + (int)(sp / 50), 5, 14), known ? 8 : 20); };
 		if (shape_first) by_outline(); const bool skip = o.s >= SEEN; Meas q; q.s = -1; q.x = pr.x; q.y = pr.y; q.th = u0; if (!skip) q = m.local(g, pr, u0, kp, tight ? -36 : 0, miss < 4 ? 9 : 15, true);
@@ -249,7 +268,7 @@ struct Follower {
 			 bool away = std::hypot(r.x - pr.x, r.y - pr.y) > 150; if (sure || (!outline && r.s >= OK + (away ? .04 : 0))) { q = r; good = true; lift = std::max(lift, 2); } }
 		if (good) { om = miss == 0 ? std::clamp(q.th - th, -6., 6.) : 0; x = {q.x, q.y}; th = q.th; miss = soft = 0; q.state = lift >= 2 ? 3 : 0; lead = along = 0; if (q.s >= OK + .04) ban = {-1e9, -1e9};
 			return q; }
-		miss++; om *= .6; x = {std::clamp(pr.x, 0., m.W - 1.), std::clamp(pr.y, 0., m.H - 1.)}; th = std::clamp(t1, -58., 58.); q.x = x.x; q.y = x.y; q.th = th; q.k = -1; q.state = miss <= 45 && !ghost ? 1 : 2; return q;
+		if (!miss++) since = f->t; om *= .6; x = {std::clamp(pr.x, 0., m.W - 1.), std::clamp(pr.y, 0., m.H - 1.)}; th = std::clamp(t1, -58., 58.); q.x = x.x; q.y = x.y; q.th = th; q.k = -1; q.state = away(f->t) <= HOLD && !ghost ? 1 : 2; return q;
 	}
 };
 }

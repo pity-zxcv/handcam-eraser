@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
-project(handcam-eraser VERSION 3.3.0 LANGUAGES CXX)
+project(handcam-eraser VERSION 3.3.1 LANGUAGES CXX)
 if(NOT MSVC)
   message(FATAL_ERROR "Windows x64 with MSVC is required")
 endif()

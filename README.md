@@ -154,12 +154,14 @@ Measured on a Ryzen 9 9900X and Radeon RX 9070 XT. The effect on game frame rate
 |---|---|
 | "A part needed for setup could not be loaded" | Extract the whole zip and install again. If that does not help, update the Microsoft Visual C++ Redistributable (x64) |
 | "No mouse found" | Check that the mouse is on the pad and not inside an area left out; adjust the light |
+| "A hand is in the photo" without a hand | Click the photo and press "There is no hand: use this photo" |
 | Your hand stays visible in one place | Check whether that place is inside an area left out |
 | "Cannot be used" next to the VRM model | Check that the file is a VRM model |
 | "Could not recognise the front" | More light, less glare, or choose the direction of the mouse manually |
 | Black picture | The camera resolution differs from the registered one, or the profile is damaged. Check the status line and register again |
 | The mouse often disappears | Faster shutter and more light; make sure the wheel area is visible |
 | The motion drifts | Move the mouse around for a few seconds, especially after changing DPI |
+| Fast motion is blurred and off | Fix the exposure at about 1/250 s and add light |
 
 The OBS log contains a line starting with `[handcam-eraser]` every minute.
 

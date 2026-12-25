@@ -213,12 +213,17 @@ struct Enroller {
 		{ Mat free_ = ~w, lb, st, ce; int n = cv::connectedComponentsWithStats(free_, lb, st, ce), m = 0; for (int i = 1; i < n; i++) m = std::max(m, st.at<int>(i, cv::CC_STAT_AREA)); if (m < tot * .25) return false; }      // no pad left
 		skip = w; pass = b; learned = t; act.clear(); return true;
 	}
-	// Pixels at and around the thing that look like skin, clearly redder than the pad there
-	int skin(const Frame &f, const Mat &thing) const
+	// Size of the skin that touches the mouse: redder than the pad there, more than the light, the exposure or a shadow can explain (a shadow on a drawn face is redder than the face).
+	// All small pictures of one size; inside: the mouse; around: where a hand on it would show.
+	static int hand(const Mat &photo, const Mat &pad, const Mat &inside, const Mat &around)
 	{
-		Mat a, b, m; cv::resize(f.color(), a, thing.size(), 0, 0, cv::INTER_AREA); cv::resize(plate, b, thing.size(), 0, 0, cv::INTER_AREA); cv::dilate(thing, m, Mat::ones(25, 25, CV_8U)); if (!skip.empty()) m.setTo(0, skip); int n = 0;
-		for (int y = 0; y < a.rows; y++) for (int x = 0; x < a.cols; x++) if (m.at<uchar>(y, x)) { auto p = a.at<cv::Vec3b>(y, x), q = b.at<cv::Vec3b>(y, x); float u = std::log((p[2] + 4.f) / (p[1] + 4.f)), v = std::log((q[2] + 4.f) / (q[1] + 4.f)); n += p[2] > 45 && u > .12f && u - v > .1f; } return n;
+		const int W = photo.cols, H = photo.rows; Mat d(H, W, CV_32F), k(H, W, CV_32F), v(H, W, CV_32F), z = Mat::zeros(H, W, CV_8U); std::vector<float> D, K; auto ratio = [](const cv::Vec3b &p) { return std::log((p[2] + 4.f) / (p[1] + 4.f)); };
+		for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) { auto &a = photo.at<cv::Vec3b>(y, x), &b = pad.at<cv::Vec3b>(y, x); v.at<float>(y, x) = ratio(b); D.push_back(d.at<float>(y, x) = ratio(a) - ratio(b)); K.push_back(k.at<float>(y, x) = std::log((a[1] + 4.f) / (b[1] + 4.f))); }
+		const float d0 = Matcher::med(D), k0 = Matcher::med(K);
+		for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (!inside.at<uchar>(y, x)) { auto &a = photo.at<cv::Vec3b>(y, x); const float dark = std::clamp(k0 - k.at<float>(y, x), 0.f, 1.2f), allow = .1f + dark * (.12f + 1.2f * std::clamp(v.at<float>(y, x), 0.f, .4f)); z.at<uchar>(y, x) = a[2] > 45 && ratio(a) > .12f && d.at<float>(y, x) - d0 > allow ? 255 : 0; }
+		cv::morphologyEx(z, z, cv::MORPH_OPEN, Mat::ones(2, 2, CV_8U)); Mat lb, st, ce; int n = cv::connectedComponentsWithStats(z, lb, st, ce), sum = 0; for (int i = 1; i < n; i++) if (cv::countNonZero((lb == i) & around) >= 3) sum += st.at<int>(i, cv::CC_STAT_AREA); return sum;
 	}
+	int skin(const Frame &f, const Mat &thing) const { Mat a, b, m; cv::resize(f.color(), a, thing.size(), 0, 0, cv::INTER_AREA); cv::resize(plate, b, thing.size(), 0, 0, cv::INTER_AREA); cv::dilate(thing, m, Mat::ones(25, 25, CV_8U)); if (!skip.empty()) m.setTo(0, skip); return hand(a, b, Mat::zeros(m.size(), CV_8U), m); }
 	// The mouse that was put down: the largest change that stands alone. A hand still reaches over from the edge or from the parts left out.
 	Mat pick(Mat c, int tot, Mat &all, const Mat &s) const
 	{

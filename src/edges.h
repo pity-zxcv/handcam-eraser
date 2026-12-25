@@ -18,7 +18,9 @@ struct Edges {
 	static Field field(const cv::Mat &g, V2 p, int rad)                 // p in half work px
 	{
 		Field f; cv::Rect r = cv::Rect(cvRound(p.x) - rad, cvRound(p.y) - rad, 2 * rad, 2 * rad) & cv::Rect(0, 0, g.cols, g.rows); if (r.width < 60 || r.height < 60) return f;
-		cv::Mat x, y; grad(g(r), 1, x, y); f.fine = unit(x, y); f.x0 = r.x; f.y0 = r.y; return f;
+		// in strips at the same time; each strip sees enough of its neighbours to give the same numbers as in one piece
+		constexpr int PARTS = 4, EDGE = 6; f.fine.create(r.size(), CV_32FC2); f.x0 = r.x; f.y0 = r.y; const cv::Mat in = g(r);
+		Matcher::each(PARTS, true, [&](size_t i) { const int a = r.height * (int)i / PARTS, b = r.height * ((int)i + 1) / PARTS, u = std::max(0, a - EDGE), v = std::min(r.height, b + EDGE); cv::Mat x, y; grad(in.rowRange(u, v).clone(), 1, x, y); unit(x.rowRange(a - u, b - u), y.rowRange(a - u, b - u)).copyTo(f.fine.rowRange(a, b)); }); return f;
 	}
 	Model view(V2 p, double th) const
 	{
@@ -114,7 +116,7 @@ struct Lines {
 		last = {}; th0 = T.th; had = T.have && T.miss == 0; Meas q; if (!on || !E.ready()) { q = T.follow(g, f, dc); T.teach(f, q); return q; }
 		tick++; const double need = std::max(Edges::GOOD, .8 * level); Edges::Fit b; auto take = [&](const Edges::Fit &o) { if (o.s > b.s) b = o; }; double sp = 0;
 		if (T.have && T.miss <= 20) {      // mostly it is where the counts say
-			T.ahead(dc); sp = len(T.guess - T.x); const V2 p0 = T.guess * .5; if (sp <= 45) {
+			T.ahead(g, f->t, dc); sp = len(T.guess - T.x); const V2 p0 = T.guess * .5; if (sp <= 45) {
 				auto F = Edges::field(g, p0, 290); for (int k : E.closest(p0, T.guess_th, E.so ? 1 : 2)) take(E.refine(F, k, p0, T.guess_th));
 				if (T.behind < 1 && sp < 25 && (b.s < need ? low < 4 || tick % 4 == 0 : b.s < .93 * level && tick % 15 == 0)) take(E.find(F, p0, T.guess_th, 24, 30));
 				if (b.s >= need) { T.accept(dc); put(T, q, b, false); last = b; T.teach(f, q); return q; }

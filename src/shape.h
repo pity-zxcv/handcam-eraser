@@ -78,10 +78,10 @@ struct Shape {
 	{
 		const cv::Mat place = light_now();
 		cv::Mat clear(r.size(), CV_32F, 0.f), shade(r.size(), CV_32F, 0.f); mouse = cv::Mat::zeros(r.size(), CV_32F);
-		for (int y = 0; y < r.height; y++) for (int x = 0; x < r.width; x++) {
+		const int parts = r.height > 40 ? 3 : 1; Matcher::each(parts, true, [&](size_t part) { for (int y = r.height * (int)part / parts; y < r.height * ((int)part + 1) / parts; y++) for (int x = 0; x < r.width; x++) {
 			int X = x + r.x, Y = y + r.y; if (X < 0 || Y < 0 || X >= W || Y >= H || weight.at<float>(Y, X) < 0) continue; double u = X * C + C * .5, v = Y * C + C * .5;
 			Cell c = look(m, f, gain, place, X, Y, u, v, 2); mouse.at<float>(y, x) = c.mouse; clear.at<float>(y, x) = c.clear; shade.at<float>(y, x) = c.shade;
-		}
+		} });
 		cv::Mat e = cv::Mat::ones(3, 3, CV_8U); cv::erode(clear, clear, e, {-1, -1}, 1, cv::BORDER_REPLICATE); cv::erode(shade, shade, e, {-1, -1}, 1, cv::BORDER_REPLICATE); sum = mouse.clone();
 		for (int y = 0; y < r.height; y++) for (int x = 0; x < r.width; x++) { int X = x + r.x, Y = y + r.y; if (X >= 0 && Y >= 0 && X < W && Y < H && weight.at<float>(Y, X) > 0) sum.at<float>(y, x) -= weight.at<float>(Y, X) * std::max(clear.at<float>(y, x), .2f * shade.at<float>(y, x)); }
 	}
@@ -101,12 +101,13 @@ struct Shape {
 	template<class L> Meas quick(const Matcher &m, const Frame &f, cv::Vec3f gain, L lean)
 	{
 		Meas o; o.s = -9; const int Q = 2 * C, n = N / 2 + 1, w = W / 2, h = H / 2, pad = n / 2 + 1; const cv::Mat place = light_now(); cv::Mat b = cv::Mat::zeros(h + 2 * pad, w + 2 * pad, CV_32F), s = b.clone();
-		for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { int X = 2 * x + 1, Y = 2 * y + 1; float g = weight.at<float>(Y, X); if (g < 0) continue; Cell c = look(m, f, gain, place, X, Y, x * Q + C, y * Q + C, 4); b.at<float>(y + pad, x + pad) = c.mouse; s.at<float>(y + pad, x + pad) = c.mouse - g * std::max(c.clear, .2f * c.shade); }
-		for (int a = -44; a <= 44; a += 11) {
-			const int k = m.coarse[0]; const Tpl &t = half(k, a); cv::Mat u, v; cv::matchTemplate(s, t.in, u, cv::TM_CCORR); cv::matchTemplate(b, t.rim, v, cv::TM_CCORR); u = (u - 1.5 * v) * (4 / area); V2 r = rot(a, mid);
+		Matcher::each(6, true, [&](size_t part) { for (int y = h * (int)part / 6; y < h * ((int)part + 1) / 6; y++) for (int x = 0; x < w; x++) { int X = 2 * x + 1, Y = 2 * y + 1; float g = weight.at<float>(Y, X); if (g < 0) continue; Cell c = look(m, f, gain, place, X, Y, x * Q + C, y * Q + C, 4); b.at<float>(y + pad, x + pad) = c.mouse; s.at<float>(y + pad, x + pad) = c.mouse - g * std::max(c.clear, .2f * c.shade); } });
+		const int k = m.coarse[0]; const Tpl *T[9]; for (int i = 0; i < 9; i++) T[i] = &half(k, -44 + 11 * i); Meas O[9];
+		Matcher::each(9, true, [&](size_t ai) {
+			const int a = -44 + 11 * (int)ai; const Tpl &t = *T[ai]; Meas &o = O[ai]; o.s = -9; cv::Mat u, v; cv::matchTemplate(s, t.in, u, cv::TM_CCORR); cv::matchTemplate(b, t.rim, v, cv::TM_CCORR); u = (u - 1.5 * v) * (4 / area); V2 r = rot(a, mid);
 			for (int j = 0; j < u.rows; j++) for (int i = 0; i < u.cols; i++) { float z = u.at<float>(j, i); if (z <= o.s) continue; V2 q{(i + n / 2 - pad + .5) * Q - r.x, (j + n / 2 - pad + .5) * Q - r.y}; z -= .003f * (float)std::max(0., lean(q, a) - 8); if (z > o.s) { o.s = z; o.x = q.x; o.y = q.y; o.th = a; o.k = k; } }
-		}
-		return o;
+		});
+		for (auto &z : O) if (z.s > o.s) o = z; return o;
 	}
 	// 0..1: how well a mouse at this place would stand out from the pad (0 also outside the picture)
 	double contrast(V2 p, double th) const { V2 c = p + rot(th, mid); double w = 0; int n = 0; for (int y = -20; y <= 20; y += 4) for (int x = -10; x <= 10; x += 4, n++) { int X = (int)std::floor(c.x / C) + x, Y = (int)std::floor(c.y / C) + y; if (X >= 0 && Y >= 0 && X < W && Y < H) w += std::max(0.f, weight.at<float>(Y, X)); } return w / n; }
@@ -116,13 +117,14 @@ struct Shape {
 	Meas fit(const Matcher &m, const Frame &f, cv::Vec3f gain, V2 p, double th, int rad, int span, int step, double pen)
 	{
 		Meas o; o.k = (int)nearest(p, th); o.x = p.x; o.y = p.y; o.th = th; o.s = -9; int a0 = cvRound(th); V2 c = p + rot(a0, mid); int cx = (int)std::floor(c.x / C), cy = (int)std::floor(c.y / C), h = HALF + rad + 3; cv::Rect r(cx - h, cy - h, 2 * h + 1, 2 * h + 1); cv::Mat b, s; classes(m, f, gain, r, b, s);
-		for (int a = a0 - span; a <= a0 + span; a += step) {
-			if (std::abs(a) > 60) continue; const Tpl &t = tpl(o.k, a); V2 ca = p + rot(a, mid); int ix = (int)std::floor(ca.x / C) - r.x - HALF - rad, iy = (int)std::floor(ca.y / C) - r.y - HALF - rad; ix = std::clamp(ix, 0, r.width - N - 2 * rad); iy = std::clamp(iy, 0, r.height - N - 2 * rad);
-			cv::Rect q(ix, iy, N + 2 * rad, N + 2 * rad); cv::Mat u, v; cv::matchTemplate(s(q), t.in, u, cv::TM_CCORR); cv::matchTemplate(b(q), t.rim, v, cv::TM_CCORR); u = (u - 1.5 * v) / area; double z; cv::Point l; cv::minMaxLoc(u, nullptr, &z, nullptr, &l); z -= pen * std::abs(a - th); if (z <= o.s) continue;
+		std::vector<int> A; for (int a = a0 - span; a <= a0 + span; a += step) if (std::abs(a) <= 60) A.push_back(a); std::vector<Meas> O(A.size(), o);
+		Matcher::each(A.size(), true, [&](size_t ai) {
+			const int a = A[ai]; Meas &o = O[ai]; const Tpl &t = tpl(o.k, a); V2 ca = p + rot(a, mid); int ix = (int)std::floor(ca.x / C) - r.x - HALF - rad, iy = (int)std::floor(ca.y / C) - r.y - HALF - rad; ix = std::clamp(ix, 0, r.width - N - 2 * rad); iy = std::clamp(iy, 0, r.height - N - 2 * rad);
+			cv::Rect q(ix, iy, N + 2 * rad, N + 2 * rad); cv::Mat u, v; cv::matchTemplate(s(q), t.in, u, cv::TM_CCORR); cv::matchTemplate(b(q), t.rim, v, cv::TM_CCORR); u = (u - 1.5 * v) / area; double z; cv::Point l; cv::minMaxLoc(u, nullptr, &z, nullptr, &l); z -= pen * std::abs(a - th); if (z <= o.s) return;
 			double dx = l.x > 0 && l.x < u.cols - 1 ? para(u.at<float>(l.y, l.x - 1), u.at<float>(l), u.at<float>(l.y, l.x + 1)) : 0, dy = l.y > 0 && l.y < u.rows - 1 ? para(u.at<float>(l.y - 1, l.x), u.at<float>(l), u.at<float>(l.y + 1, l.x)) : 0;
 			V2 w = V2{(r.x + ix + l.x + dx + HALF + .5) * C, (r.y + iy + l.y + dy + HALF + .5) * C} - rot(a, mid); o.s = z; o.x = w.x; o.y = w.y; o.th = a;
-		}
-		return o;
+		});
+		for (auto &z : O) if (z.s > o.s) o = z; return o;
 	}
 };
 }

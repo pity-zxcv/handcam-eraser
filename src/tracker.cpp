@@ -66,6 +66,8 @@ static int run(int argc, char **argv)
 	std::string shm, csv, log, ref, mlp; bool quiet = false; double csv_t0 = 0; for (int i = 1; i + 1 < argc; i += 2) { std::string a = argv[i]; if (a == "--shm") shm = argv[i + 1]; else if (a == "--raw-csv") csv = argv[i + 1]; else if (a == "--raw-t0") csv_t0 = atof(argv[i + 1]); else if (a == "--log") log = argv[i + 1]; else if (a == "--raw-ref") ref = argv[i + 1]; else if (a == "--ml") mlp = argv[i + 1]; else if (a == "--setup-hidden") quiet = true; }
 	HANDLE map = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, shm.c_str()); mem = map ? (uint8_t *)MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, TOTAL) : nullptr; if (!mem) return 2; H = (Head *)mem; if (H->magic != MAGIC || H->version != VERSION || H->slots != SLOTS || H->slot_size != SLOT_SIZE) return 3;
 	if (const char *z = getenv("FUS")) sscanf_s(z, "%lf,%lf,%lf,%lf,%lf,%lf", &Fusion::KEEP, &Fusion::WA, &Fusion::AA, &Fusion::LA, &Fusion::LV, &Fusion::LS);
+	// OBS often runs at a lowered priority beside a game and hands that on to its children; late positions are wrong positions.
+	SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS); PROCESS_POWER_THROTTLING_STATE eco{PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0}; SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &eco, sizeof eco);
 	timeBeginPeriod(1); cv::setNumThreads(1); const std::string path = H->profile; std::vector<RawEv> rec; size_t rp = 0; double rbase = 0, rkey = 0;
 	if (csv.empty()) CreateThread(nullptr, 0, raw_thread, nullptr, 0, nullptr);
 	else { std::ifstream f(csv); std::string l; std::getline(f, l); double cx = 0, cy = 0; while (std::getline(f, l)) { double t, dev, fl, dx, dy; if (sscanf_s(l.c_str(), "%lf,%lf,%lf,%lf,%lf", &t, &dev, &fl, &dx, &dy) == 5 && dev) { cx += dx; cy += dy; rec.push_back({t - csv_t0, cx, cy}); } } while (rp < rec.size() && rec[rp].t < -5) rp++; }
@@ -108,7 +110,7 @@ static int run(int argc, char **argv)
 		if (!T) continue; if (f->w != (int)prof.src_w || f->h != (int)prof.src_h) { if (seen++ % 60 == 0) status(P_ERROR, "映像の大きさが登録時と違います (%dx%d → %ux%u) / Video size differs from the registered one", f->w, f->h, prof.src_w, prof.src_h); continue; }
 		cv::Mat g = in.g.empty() ? M.work(*f) : in.g, sm; cv::resize(g, sm, {}, .5, .5, cv::INTER_NEAREST); if (pt && (f->t - pt > .25 || f->t <= pt)) { pt = 0; T->reset(); F.reset(); }
 		dup = pt && cv::norm(sm, prev, cv::NORM_L1) / sm.total() <= .2; prev = sm; RawView raw(H); V2 dc; if (pt && C.sure) dc = raw.at(f->t - C.lag) - raw.at(pt - C.lag); pt = f->t;
-		if (!have_gain) { gain = M.light(*f); have_gain = true; lamp.store(gain); S.first_light(M, *f, gain); } T->behind = (int)(H->frame_seq - n); Meas q = L.step(*T, g, f, dc);
+		if (!have_gain) { gain = M.light(*f); have_gain = true; lamp.store(gain); S.first_light(M, *f, gain); } T->behind = (int)(H->frame_seq - n); T->same = dup; Meas q = L.step(*T, g, f, dc); T->keep(g);
 		// blurred: lay the learned picture of hand and mouse, smeared the same way, over the pad and shift it until it fits
 		if (q.state == 4 && G.ready() && T->behind < 2) { Meas r = G.find(M, S, S.light_now(), *f, gain, {q.x, q.y}, q.th, T->flow, 32, 6); if (r.s > .58) { q.s = 1 + r.s; q.x = r.x; q.y = r.y; q.th = r.th; } }
 		else if (q.state == 0 && q.s >= .62 && !dup && len(T->flow) < 12 && seen % 6 == 3) G.learn(M, S, S.light_now(), *f, gain, {q.x, q.y}, q.th);
