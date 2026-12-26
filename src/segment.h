@@ -18,7 +18,7 @@
 #include <onnxruntime_c_api.h>
 namespace hc {
 using cv::Mat;
-struct Cut { Mat logit; cv::Matx23d M; double like = 0, ratio = 0, score = 0, hw = 0, hl = 0, ang = 0; V2 c; bool ok = false;        // logit 256 x 256, > 0: mouse; M: source px -> logit px; half sizes and centre in source px; ang: long axis, 0 = up, -90..90
+struct Cut { Mat logit; cv::Matx23d M; double like = 0, ratio = 0, score = 0, hw = 0, hl = 0, ang = 0; V2 c; bool ok = false, hand = false;        // hand: drawn by the user; logit 256 x 256, > 0: mouse; M: source px -> logit px; half sizes and centre in source px; ang: long axis, 0 = up, -90..90
 	Mat mask(cv::Size z) const { Mat o; cv::Matx23d m = M; cv::warpAffine(logit, o, m, z, cv::INTER_CUBIC | cv::WARP_INVERSE_MAP, cv::BORDER_CONSTANT, -9); return o > 0; } };
 class Segmenter {
 	const OrtApi *A = nullptr; OrtEnv *env = nullptr; OrtSession *enc = nullptr, *dec = nullptr; OrtMemoryInfo *mi = nullptr; HMODULE dll = nullptr;
@@ -42,6 +42,13 @@ public:
 		std::vector<float> e(m.total()); for (int y = 0; y < m.rows; y++) for (int x = 0; x < m.cols; x++) { double u = (x - k.cx) * c + (y - k.cy) * s, v = -(x - k.cx) * s + (y - k.cy) * c; e[y * m.cols + x] = (float)(std::pow(std::abs(u / hl), POW) + std::pow(std::abs(v / hw), POW)); }
 		auto f = e; size_t at = std::min((size_t)a, f.size() - 1); std::nth_element(f.begin(), f.begin() + at, f.end()); float lim = f[at]; int I = 0, U = 0; for (size_t i = 0; i < e.size(); i++) { bool x = e[i] <= lim, y = m.data[i] != 0; I += x && y; U += x || y; } double z = std::pow(lim, 1 / POW); k.hl = hl * z; k.hw = hw * z; k.ang = std::remainder(an / D2R + 90, 180);
 		int x0 = st.at<int>(b, 0), y0 = st.at<int>(b, 1), w = st.at<int>(b, 2), h = st.at<int>(b, 3); k.like = x0 <= 1 || y0 <= 1 || x0 + w >= m.cols - 1 || y0 + h >= m.rows - 1 ? 0 : (double)I / std::max(U, 1); return k;
+	}
+	// An outline drawn by hand (source px) in the form the network gives it
+	static Cut drawn(const std::vector<cv::Point2f> &p)
+	{
+		Cut R; if (p.size() < 8) return R; cv::Rect2f b = cv::boundingRect(p); const double side = std::max(b.width, b.height) * 1.6, q = G / side, ox = b.x + b.width / 2. - side / 2, oy = b.y + b.height / 2. - side / 2; const int F = 4; R.M = cv::Matx23d(q, 0, -ox * q - .5, 0, q, -oy * q - .5);
+		std::vector<cv::Point> z; for (auto &k : p) z.push_back({cvRound(((k.x - ox) * q * F - .5) * 16), cvRound(((k.y - oy) * q * F - .5) * 16)}); Mat m = Mat::zeros(G * F, G * F, CV_8U), a, d; cv::fillPoly(m, std::vector<std::vector<cv::Point>>{z}, 255, cv::LINE_8, 4); cv::distanceTransform(m, a, cv::DIST_L2, 5); cv::distanceTransform(255 - m, d, cv::DIST_L2, 5); a -= d; cv::resize(a, a, {G, G}, 0, 0, cv::INTER_AREA); a *= 1.5 / F; R.logit = cv::min(cv::max(a, -9), 9);
+		Look l = look(R.logit > 0); if (l.area < 200) return R; R.like = std::max(l.like, .95); R.ratio = l.r; R.score = 1; R.hw = l.hw / q; R.hl = l.hl / q; R.ang = l.ang; R.c = {(l.cx + .5) / q + ox, (l.cy + .5) / q + oy}; R.ok = R.hand = true; return R;
 	}
 	bool loaded() const { return dec != nullptr; }
 	bool load(const std::filesystem::path &dir, std::string &err)

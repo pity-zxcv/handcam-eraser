@@ -20,7 +20,11 @@ OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("handcam-eraser", "en-US")
 OBS_MODULE_AUTHOR("handcam-eraser contributors")
 #define LOG(l, f, ...) blog(l, "[handcam-eraser] " f, ##__VA_ARGS__)
-#define TR obs_module_text
+#include <util/text-lookup.h>
+// Texts of the filter: the language of OBS, or the one chosen in the filter
+static lookup_t *book[3]; static thread_local int spoken = 0;
+static int language(int chosen) { if (chosen == 1 || chosen == 2) return chosen; const char *l = obs_get_locale(); return l && !strncmp(l, "ja", 2) ? 1 : 2; }
+static const char *TR(const char *k) { const char *s = nullptr; return spoken && book[spoken] && text_lookup_getstr(book[spoken], k, &s) && s ? s : obs_module_text(k); }
 using namespace hc;
 
 struct Tex { float ax, ay, th; uint32_t w, h; gs_texture_t *img, *sh; float px, py; };
@@ -30,13 +34,14 @@ struct Filter {
 	Solid solid;
 	uint64_t frame_no = 0, placed_no = 0;
 	obs_source_t *ctx = nullptr; gs_effect_t *fx = nullptr;
-	gs_texture_t *plate = nullptr, *fall = nullptr; std::vector<Tex> ex; float shell[3] = {1, 1, 1}, box[4] = {-110, -100, 110, 330}; uint32_t W = 0, H = 0, sw = 0, sh = 0, fw = 0, fh = 0; float M[6] = {}, fa[3] = {};
+	gs_texture_t *plate = nullptr, *fall = nullptr; std::vector<Tex> ex; float shell[3] = {1, 1, 1}, box[4] = {-110, -100, 110, 330}; uint32_t W = 0, H = 0, sw = 0, sh = 0, fw = 0, fh = 0; float M[6] = {}, M0[2] = {}, fa[3] = {}; double calm = 1;
 	bool loaded = false, bad = false; uint32_t gen = 0, ph = ~0u, placed = 0; std::string path, name, error;
-	Glide glide; double air = 0; HANDLE map = nullptr, proc = nullptr, job = nullptr; uint8_t *mem = nullptr; double delay = 0; bool restart = false;
+	Glide glide; double air = 0; HANDLE map = nullptr, news = nullptr, proc = nullptr, job = nullptr; uint8_t *mem = nullptr; double delay = 0; bool restart = false;
 	std::deque<Held> held; uint64_t last_ts = 0; double off = 0, launched = 0, logged = 0, refreshed = 0; bool have_off = false;
 	Estimate est{}; Pose pose; bool shown = false; double sure = 0, mark = -1e9; int sx = 0, sy = 45; uint64_t drawn = 0, blank = 0;
 	float hand = 0, arm = 0, vscale = 1; int vec = 0; float op = 0; double img_t = 0, tnow = 0; gs_texture_t *place = nullptr; struct Cross { int mode = 0; double x = 200, y = 200, w = 3, gap = 0, edge = 2, dot = 0; float a = 1; uint32_t rgb = 0xFFFFFF, rim = 0; } cross; double keep_s = .35; std::string skin_path; gs_texture_t *skin = nullptr; float skin_size = 1; gs_texrender_t *live = nullptr, *m1 = nullptr, *m2 = nullptr; std::deque<Dot> trail; V2 vel, tip, smear;
 	Arm vr; Grip grip; bool vr_on = false, vr_set = true, vr_click = true, vr_ok = false; double vr_t = 0, vr_light = 1; uint64_t vr_no = 0;   // 3D arm of a VRM model
+	int lang = 0;      // 0 as OBS, 1 Japanese, 2 English
 	Head *head() { return (Head *)mem; }
 };
 static double now_s() { return os_gettime_ns() * 1e-9; }
@@ -66,7 +71,7 @@ static void load_profile(Filter *f)
 	obs_enter_graphics(); free_gpu(f);
 	if (ok) {
 		f->plate = tex(p.plate, GS_BGRA); f->fall = tex(p.fall, GS_R8); f->fw = p.fall.w; f->fh = p.fall.h; f->W = p.W; f->H = p.H; f->sw = p.src_w; f->sh = p.src_h; ok = f->plate && f->fall;
-		for (int i = 0; i < 6; i++) f->M[i] = (float)p.M[i]; memcpy(f->fa, p.fall_ref, sizeof f->fa);
+		for (int i = 0; i < 6; i++) f->M[i] = (float)p.M[i]; f->M0[0] = f->M[2]; f->M0[1] = f->M[5]; memcpy(f->fa, p.fall_ref, sizeof f->fa);
 		for (auto &x : p.ex) { Tex t{x.cx, x.cy, x.th, x.img.w, x.img.h, tex(x.img, GS_BGRA), tex(x.shadow, GS_BGRX), x.ax, x.ay}; ok = ok && t.img && t.sh; f->ex.push_back(t); }
 		f->loaded = ok; if (ok) measure(f, p);
 	}
@@ -88,7 +93,7 @@ static void start_tracker(Filter *f)
 }
 static void set_quad(Filter *f, obs_data_t *s)
 {
-	if (!f->mem) return; auto *h = f->head(); for (int i = 0; i < 8; i++) { char k[8]; snprintf(k, sizeof k, "q%d", i); h->quad[i] = (float)obs_data_get_int(s, k); } h->quad_on = obs_data_get_bool(s, "quad_on"); h->forward = (uint32_t)obs_data_get_int(s, "forward");
+	if (!f->mem) return; auto *h = f->head(); for (int i = 0; i < 8; i++) { char k[8]; snprintf(k, sizeof k, "q%d", i); h->quad[i] = (float)obs_data_get_int(s, k); } h->quad_on = obs_data_get_bool(s, "quad_on"); h->forward = (uint32_t)obs_data_get_int(s, "forward"); h->lang = (uint32_t)language(f->lang);
 }
 static std::string profile_path(obs_data_t *s)
 {
@@ -114,19 +119,19 @@ static void f_update(void *d, obs_data_t *s)
 {
 	load_arm((Filter *)d, s);
 	{ auto *f = (Filter *)d; auto num = [s](const char *k, int hi) { return (double)std::clamp((int)obs_data_get_int(s, k), 0, hi); }; auto &c = f->cross; c.mode = (int)num("cross", 2); c.x = num("cross_x", 4000); c.y = num("cross_y", 4000); c.w = num("cross_w", 100); c.gap = num("cross_gap", 1000); c.edge = num("cross_edge", 50); c.dot = num("cross_dot", 200); c.a = (float)num("cross_a", 100) * .01f; c.rgb = (uint32_t)obs_data_get_int(s, "cross_rgb") & 0xFFFFFF; c.rim = (uint32_t)obs_data_get_int(s, "cross_rim") & 0xFFFFFF; f->keep_s = std::clamp((int)obs_data_get_int(s, "trail_ms"), 100, 5000) * .001; f->skin_size = std::clamp((int)obs_data_get_int(s, "skin_size"), 10, 400) * .01f; load_skin(f, obs_data_get_bool(s, "skin_on") ? obs_data_get_string(s, "skin") : ""); }
-	auto *f = (Filter *)d; f->delay = std::clamp((int)obs_data_get_int(s, "delay"), 0, 500) * .001; f->hand = (float)obs_data_get_int(s, "hand") * .01f; f->arm = (float)obs_data_get_int(s, "arm") * .01f; int sx = (int)obs_data_get_int(s, "sx"), sy = (int)obs_data_get_int(s, "sy"); if (!f->path.empty() && (sx != f->sx || sy != f->sy)) f->mark = now_s(); f->sx = sx; f->sy = sy; f->vec = (int)obs_data_get_int(s, "vec"); f->vscale = (float)obs_data_get_int(s, "vscale") * .01f; set_quad(f, s); std::string p = profile_path(s); if (p != f->path) { f->path = p; load_profile(f); f->restart = true; }
+	auto *f = (Filter *)d; f->delay = std::clamp((int)obs_data_get_int(s, "delay"), 0, 500) * .001; f->hand = (float)obs_data_get_int(s, "hand") * .01f; f->arm = (float)obs_data_get_int(s, "arm") * .01f; int sx = (int)obs_data_get_int(s, "sx"), sy = (int)obs_data_get_int(s, "sy"); if (!f->path.empty() && (sx != f->sx || sy != f->sy)) f->mark = now_s(); f->sx = sx; f->sy = sy; f->vec = (int)obs_data_get_int(s, "vec"); f->vscale = (float)obs_data_get_int(s, "vscale") * .01f; { const int l = (int)obs_data_get_int(s, "lang"); if (l != f->lang) { f->lang = l; f->ph = ~0u; } } set_quad(f, s); std::string p = profile_path(s); if (p != f->path) { f->path = p; load_profile(f); f->restart = true; }
 }
 static void *f_create(obs_data_t *s, obs_source_t *ctx)
 {
 	static std::atomic<int> serial{0}; auto *f = new Filter; f->ctx = ctx; char *p = obs_module_file("handcam.effect"), *err = nullptr; obs_enter_graphics(); f->fx = p ? gs_effect_create_from_file(p, &err) : nullptr; obs_leave_graphics(); if (!f->fx) { f->error = "handcam.effect"; LOG(LOG_ERROR, "effect: %s", err ? err : "missing"); } bfree(p); bfree(err);
-	f->name = "Local\\HandcamEraser2_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(serial++); f->map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, TOTAL, f->name.c_str()); f->mem = f->map ? (uint8_t *)MapViewOfFile(f->map, FILE_MAP_ALL_ACCESS, 0, 0, TOTAL) : nullptr;
+	f->name = "Local\\HandcamEraser2_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(serial++); f->map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, TOTAL, f->name.c_str()); f->mem = f->map ? (uint8_t *)MapViewOfFile(f->map, FILE_MAP_ALL_ACCESS, 0, 0, TOTAL) : nullptr; f->news = CreateEventA(nullptr, FALSE, FALSE, (f->name + "_n").c_str());
 	if (f->mem) { auto *h = f->head(); h->version = VERSION; h->slots = SLOTS; h->slot_size = SLOT_SIZE; h->magic = MAGIC; } else f->error = "shared memory";
 	f->job = CreateJobObjectW(nullptr, nullptr); JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{}; li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; SetInformationJobObject(f->job, JobObjectExtendedLimitInformation, &li, sizeof li);
 	f_update(f, s); f->restart = false; start_tracker(f); return f;
 }
 static void drop_held(Filter *f, obs_source_t *p) { for (auto &h : f->held) obs_source_release_frame(p, h.f); f->held.clear(); }
 static void f_remove(void *d, obs_source_t *p) { drop_held((Filter *)d, p); }
-static void f_destroy(void *d) { auto *f = (Filter *)d; if (f->mem) stop_tracker(f); if (f->job) CloseHandle(f->job); obs_enter_graphics(); free_gpu(f); f->vr.free(); gs_texture_destroy(f->place); gs_texture_destroy(f->skin); gs_texrender_destroy(f->live); gs_texrender_destroy(f->m1); gs_texrender_destroy(f->m2); gs_effect_destroy(f->fx); obs_leave_graphics(); if (f->mem) UnmapViewOfFile(f->mem); if (f->map) CloseHandle(f->map); delete f; }
+static void f_destroy(void *d) { auto *f = (Filter *)d; if (f->mem) stop_tracker(f); if (f->job) CloseHandle(f->job); obs_enter_graphics(); free_gpu(f); f->vr.free(); gs_texture_destroy(f->place); gs_texture_destroy(f->skin); gs_texrender_destroy(f->live); gs_texrender_destroy(f->m1); gs_texrender_destroy(f->m2); gs_effect_destroy(f->fx); obs_leave_graphics(); if (f->mem) UnmapViewOfFile(f->mem); if (f->map) CloseHandle(f->map); if (f->news) CloseHandle(f->news); delete f; }
 
 static void send_frame(Filter *f, const obs_source_frame *s, double t)
 {
@@ -137,7 +142,7 @@ static void send_frame(Filter *f, const obs_source_frame *s, double t)
 	}
 	uint32_t w = s->width & ~1u, H = s->height & ~1u, at = PIXELS; o->seq.store(0); std::atomic_thread_fence(std::memory_order_release); for (int p = 0; p < 3; p++) o->off[p] = o->stride[p] = 0;
 	for (uint32_t p = 0; p < np; p++) { uint32_t st = w / (p ? sx : 1) * bx[p], rows = H / (p ? sy : 1); if (at + (uint64_t)st * rows > SLOT_SIZE) return; o->off[p] = at; o->stride[p] = st; if (st == s->linesize[p]) memcpy(b + at, s->data[p], (size_t)st * rows); else for (uint32_t i = 0; i < rows; i++) memcpy(b + at + (size_t)i * st, s->data[p] + (size_t)i * s->linesize[p], st); at += st * rows; }
-	o->ts = s->timestamp; o->t = t; o->format = s->format; o->w = w; o->h = H; o->full_range = s->full_range; memcpy(o->matrix, s->color_matrix, sizeof o->matrix); memcpy(o->rmin, s->color_range_min, 12); memcpy(o->rmax, s->color_range_max, 12); o->seq.store(n + 1, std::memory_order_release); h->frame_seq.store(n + 1, std::memory_order_release);
+	o->ts = s->timestamp; o->t = t; o->format = s->format; o->w = w; o->h = H; o->full_range = s->full_range; memcpy(o->matrix, s->color_matrix, sizeof o->matrix); memcpy(o->rmin, s->color_range_min, 12); memcpy(o->rmax, s->color_range_max, 12); o->seq.store(n + 1, std::memory_order_release); h->frame_seq.store(n + 1, std::memory_order_release); if (f->news) SetEvent(f->news);
 }
 static obs_source_frame *f_video(void *d, obs_source_frame *s)
 {
@@ -184,7 +189,7 @@ static bool clip(const Filter *f, V2 c, V2 u, double t0, double t1, V2 &a, V2 &b
 }
 static void overlay(Filter *f)
 {
-	double sp = len(f->vel), k = f->vscale; V2 s = f->tip; const uint32_t dark = 0x201810; float op = f->op;
+	double sp = len(f->vel), k = f->vscale; V2 s = f->tip; const uint32_t dark = 0x201810; float op = f->op * (float)f->calm;
 	if (op <= 0) return;
 	gs_blend_state_push(); gs_enable_blending(true); gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA); bool srgb = gs_framebuffer_srgb_enabled(); gs_enable_framebuffer_srgb(false);
 	auto tint = [](double v) { static const double c[3][3] = {{40, 210, 255}, {255, 214, 40}, {255, 60, 190}}; double x = std::clamp(v / 840, 0., 2.); int i = x < 1 ? 0 : 1; x -= i; uint32_t o = 0; for (int j = 0; j < 3; j++) o |= (uint32_t)(c[i][j] + (c[i + 1][j] - c[i][j]) * x) << 8 * j; return o; };   // slow cyan, yellow, fast magenta
@@ -221,10 +226,12 @@ static bool pass(gs_texrender_t *&r, uint32_t w, uint32_t h, gs_color_format fmt
 static void place_mouse(Filter *f)
 {
 	auto *h = f->head();
-	bool have = read_estimate(h, f->est, memcpy) && f->est.n; double t = f->img_t - f->est.lag, age = t - f->est.last_good; f->shown = have && age < .75 && t >= f->est.s[0].t; f->drawn++; f->blank += !f->shown;
+	bool have = read_estimate(h, f->est, memcpy) && f->est.n; if (have) { f->M[2] = f->M0[0] - f->est.shift[0]; f->M[5] = f->M0[1] - f->est.shift[1]; } double t = f->img_t - f->est.lag, age = t - f->est.last_good; f->shown = have && age < .75 && t >= f->est.s[0].t; f->drawn++; f->blank += !f->shown;
 	f->op = f->shown ? f->est.opacity * (float)std::clamp((.45 - age) / .12, 0., 1.) : 0; f->sure += ((f->shown && t - f->est.last_exact < .03 ? 1. : 0.) - f->sure) * .3;
+	{ const double o = f->shown ? Glide::unsure(f->est, t) : 0, w = 1 - .75 * std::clamp((o - 2.5) / 5.5, 0., 1.); f->calm += (w - f->calm) * (w < f->calm ? .35 : .15); }      // cross-hair and vector: fainter while the place is a guess
 	if (f->shown) { RawView raw(h); const bool hand = f->vr_on && f->vr.ready; f->glide.have &= hand; f->pose = Display::anchor(f->est, hand ? f->glide.at(f->est, raw, t) : Display::at(f->est, raw, t));
-		 f->smear = rot(f->pose.th, Display::px(f->est, raw.at(t + .005) - raw.at(t - .005))) * .9; motion(f, raw, t); const float *b = f->box; V2 m = V2{f->pose.x, f->pose.y} + rot(f->pose.th, {0, (b[1] + b[3]) * .5}); if (m.x < 0 || m.y < 0 || m.x > f->W || m.y > f->H) f->op = 0; } else { f->glide.have = false; f->trail.clear(); f->vel = {}; f->smear = {}; }
+		 f->smear = rot(f->pose.th, Display::px(f->est, raw.at(t + .005) - raw.at(t - .005))) * .9; if (const double fly = Glide::flying(f->est, t); fly > 0) { const Pose a = Display::at(f->est, raw, t - 1 / 60.), b = Display::at(f->est, raw, t + 1 / 60.); V2 s = V2{b.x - a.x, b.y - a.y} * (.54 / 2); const double l = len(s); if (l > 40) s = s * (40 / l); f->smear = f->smear + (s - f->smear) * fly; } if (f->est.open > 0) { V2 s = f->smear * std::clamp(f->est.open * 120., .3, 4.); const double l = len(s), top = std::max(90., len(f->smear)); f->smear = l > top ? s * (top / l) : s; }      // in the air there are no counts, but the camera sees it move
+		 motion(f, raw, t); const float *b = f->box; V2 m = V2{f->pose.x, f->pose.y} + rot(f->pose.th, {0, (b[1] + b[3]) * .5}); if (m.x < 0 || m.y < 0 || m.x > f->W || m.y > f->H) f->op = 0; } else { f->glide.have = false; f->trail.clear(); f->vel = {}; f->smear = {}; }
 }
 // The arm for the picture on screen: same pose and time as the mouse, once per frame of OBS.
 static void draw_arm(Filter *f, uint32_t w, uint32_t h)
@@ -264,7 +271,7 @@ static void f_render(void *d, gs_effect_t *)
 	auto turn = [&](const Pose &q, const char *a, const char *b) { float c[4], s[4]; for (int i = 0; i < 4; i++) { int k = ix[std::min(i, n - 1)]; double g = (i == 3 ? q.th - f->fa[2] : q.th - f->ex[k].th + e.bias[k][2]) * D2R; c[i] = (float)cos(g); s[i] = (float)sin(g); } v4(a, c[0], s[0], c[1], s[1]); v4(b, c[2], s[2], c[3], s[3]); };
 	// OBS forgets effect parameters after every technique, so each pass sets them again
 	auto scene = [&] {
-		common(); v3("mx", f->M[0], f->M[1], f->M[2]); v3("my", f->M[3], f->M[4], f->M[5]); v2("plate_size", f->W, f->H); v3("gain", lit ? e.gain[2] : 1, lit ? e.gain[1] : 1, lit ? e.gain[0] : 1); gs_effect_set_texture(P("plate"), f->plate); gs_effect_set_texture(P("fall"), f->fall);
+		common(); v3("mx", f->M[0], f->M[1], f->M[2]); v3("my", f->M[3], f->M[4], f->M[5]); v2("plate_size", f->W, f->H); v3("gain", lit ? e.gain[2] : 1, lit ? e.gain[1] : 1, lit ? e.gain[0] : 1); { const float *t = e.tone; const bool k = t[0] > 0; v3("tone_a", k ? t[2] : 1, k ? t[1] : 1, k ? t[0] : 1); v3("tone_b", k ? t[5] : 0, k ? t[4] : 0, k ? t[3] : 0); } gs_effect_set_texture(P("plate"), f->plate); gs_effect_set_texture(P("fall"), f->fall);
 		static const char *en[] = {"ex0", "ex1", "ex2"}, *sn[] = {"sh0", "sh1", "sh2"}, *on[] = {"org0", "org1", "org2"};
 		for (int i = 0; i < 3; i++) { int k = ix[std::min(i, n - 1)]; const Tex &t = f->ex[k]; const bool so = f->solid.ready(); const float none[3] = {}, *b = so ? none : e.bias[k]; V2 a = rot(t.th - b[2], {b[0], b[1]}); gs_effect_set_texture(P(en[i]), t.img); gs_effect_set_texture(P(sn[i]), t.sh); v4(on[i], t.ax - (float)a.x, t.ay - (float)a.y, (float)t.w, (float)t.h); }
 		{      // where a point of the mouse is in the picture now, and where it was in each photo
@@ -297,7 +304,8 @@ static bool b1(obs_properties_t *, obs_property_t *, void *d) { auto *f = (Filte
 static bool b5(obs_properties_t *, obs_property_t *, void *d) { ((Filter *)d)->restart = true; return false; }
 static obs_properties_t *f_props(void *d)
 {
-	auto *f = (Filter *)d; auto *p = obs_properties_create(); std::string s = !f ? "" : !f->error.empty() ? f->error : f->mem ? std::string(f->head()->status) : ""; obs_properties_add_text(p, "status_info", (std::string(TR("Status")) + ": " + (s.empty() ? TR("Starting") : s)).c_str(), OBS_TEXT_INFO);
+	auto *f = (Filter *)d; spoken = language(f ? f->lang : 0); auto *p = obs_properties_create(); std::string s = !f ? "" : !f->error.empty() ? f->error : f->mem ? std::string(f->head()->status) : ""; obs_properties_add_text(p, "status_info", (std::string(TR("Status")) + ": " + (s.empty() ? TR("Starting") : s)).c_str(), OBS_TEXT_INFO);
+	auto *lg = obs_properties_add_list(p, "lang", "Language / 言語", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); obs_property_list_add_int(lg, TR("LangAuto"), 0); obs_property_list_add_int(lg, "日本語", 1); obs_property_list_add_int(lg, "English", 2);
 	auto *l = obs_properties_add_list(p, "delay", TR("Delay"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); obs_property_list_add_int(l, TR("D0"), 0); obs_property_list_add_int(l, TR("D17"), 17); obs_property_list_add_int(l, TR("D33"), 33); obs_property_list_add_int(l, TR("D66"), 66); obs_property_set_long_description(l, TR("DelayHelp")); obs_properties_add_text(p, "delay_info", TR("DelayHelp"), OBS_TEXT_INFO);
 	auto *k = obs_properties_create(); obs_property_int_set_suffix(obs_properties_add_int_slider(k, "hand", TR("Hand"), 0, 100, 5), " %"); obs_property_int_set_suffix(obs_properties_add_int_slider(k, "arm", TR("Arm"), 0, 100, 5), " %"); obs_properties_add_text(k, "hand_info", TR("HandHelp"), OBS_TEXT_INFO); obs_properties_add_group(p, "handg", TR("HandGroup"), OBS_GROUP_NORMAL, k);
 	auto *y = obs_properties_create(); auto *o = obs_properties_add_list(y, "vec", TR("Vec"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); { const char *t[] = {"V0", "V1", "V2", "V3"}; for (int i = 0; i < 4; i++) obs_property_list_add_int(o, TR(t[i]), i); } obs_property_int_set_suffix(obs_properties_add_int_slider(y, "vscale", TR("VScale"), 25, 300, 5), " %");
@@ -313,9 +321,11 @@ static obs_properties_t *f_props(void *d)
 	obs_properties_add_bool(vg, "vrm_click", TR("VrmClick")); obs_properties_add_text(vg, "vrm_info", TR("VrmHelp"), OBS_TEXT_INFO); obs_properties_add_group(p, "vrmg", TR("VrmGroup"), OBS_GROUP_NORMAL, vg);
 	auto *q = obs_properties_create(); obs_properties_add_bool(q, "quad_on", TR("QuadOn")); for (int i = 0; i < 8; i++) { char k[8], n[64]; snprintf(k, sizeof k, "q%d", i); snprintf(n, sizeof n, "%s %d %s", TR("Corner"), i / 2 + 1, i % 2 ? "Y" : "X"); obs_properties_add_int_slider(q, k, n, 0, i % 2 ? 2160 : 3840, 1); }
 	auto *g = obs_properties_create(); obs_properties_add_text(g, "setup_info", TR("SetupHelp"), OBS_TEXT_INFO); auto *w = obs_properties_add_list(g, "forward", TR("Forward"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT); { const char *n[] = {"FAuto", "FUp", "FRight", "FDown", "FLeft"}; for (int i = 0; i < 5; i++) obs_property_list_add_int(w, TR(n[i]), i); } obs_properties_add_button(g, "b1", TR("S1"), b1); obs_properties_add_text(g, "profile", TR("Profile"), OBS_TEXT_DEFAULT);
-	obs_properties_add_group(p, "setup", TR("Setup"), OBS_GROUP_NORMAL, g); obs_properties_add_group(p, "quad", TR("Quad"), OBS_GROUP_NORMAL, q); obs_properties_add_button(p, "restart", TR("Restart"), b5); return p;
+	obs_properties_add_group(p, "setup", TR("Setup"), OBS_GROUP_NORMAL, g); obs_properties_add_group(p, "quad", TR("Quad"), OBS_GROUP_NORMAL, q); obs_properties_add_button(p, "restart", TR("Restart"), b5); spoken = 0; return p;
 }
+void obs_module_unload(void) { for (auto &b : book) { if (b) text_lookup_destroy(b); b = nullptr; } }
 bool obs_module_load(void)
 {
+	book[1] = obs_module_load_locale(obs_current_module(), "en-US", "ja-JP"); book[2] = obs_module_load_locale(obs_current_module(), "en-US", "en-US");
 	static obs_source_info i{}; i.id = "handcam_eraser_filter"; i.type = OBS_SOURCE_TYPE_FILTER; i.output_flags = OBS_SOURCE_ASYNC_VIDEO; i.get_name = f_name; i.create = f_create; i.destroy = f_destroy; i.update = f_update; i.get_defaults = f_defaults; i.get_properties = f_props; i.video_tick = f_tick; i.video_render = f_render; i.filter_video = f_video; i.filter_remove = f_remove; obs_register_source(&i); LOG(LOG_INFO, "loaded (" HANDCAM_VERSION ")"); return true;
 }

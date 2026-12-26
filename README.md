@@ -12,6 +12,7 @@ Real Valorant play. Left: the camera. Middle: hand and arm at 45 %. Right: 0 %. 
 - Optional arrow and trail that show the mouse motion, starting at the sensor. Sliders set where the sensor is
 - **VRM 0.x / 1.0:** hides your real hand and arm and puts the hand of your avatar on the mouse (no model is included)
 - One OBS filter. No Python and nothing else to install. The AI used for setup is included and runs on your PC, only during setup
+- English or Japanese, chosen near the top of the filter settings ("Language / 言語")
 - Nothing leaves your PC and nothing is recorded
 
 ## How it works
@@ -32,7 +33,7 @@ While running, the filter finds the position and angle of the mouse from the pat
 2. Close OBS and run `install.bat`.
 3. In OBS, right-click the camera > Filters > "+" under Audio/Video Filters > "Hand Eraser (show only the mouse)".
 
-To update, do steps 1 and 2. Your filter and your previous registration keep working, but registering again in the new setup window is recommended because the outlines are more accurate.
+To update, do steps 1 and 2. Your filter and your previous registration keep working, but registering again is recommended because 3.4.0 finds more accurate outlines.
 
 ## Register your mouse
 
@@ -43,11 +44,20 @@ To update, do steps 1 and 2. Your filter and your previous registration keep wor
 3. Take the mouse and your hands out of view and press "Shoot". The bare pad is photographed.
 4. Put the mouse roughly where the dotted shape is. Its place and angle (straight, about 20 and 40 degrees to either side) change every time. If you cannot put it there, press "Another place".
 5. Press "Shoot" or Space and **take your hand out of view within 2 seconds**. Nothing is photographed unless you press it.
-6. The outline that was found is drawn on each photo at once. Click a photo to enlarge it and delete bad ones with the x. Green is OK, yellow is used but should be checked, red is not used. The number of photos starts at 16 and can be set from 5 to 24 with "-" and "+".
+6. The outline that was found is drawn on each photo at once. Click a photo to enlarge it. If the line is off, correct it by hand (see below) or delete the photo with the x. Green is OK, yellow is used but should be checked, red is not used. The number of photos starts at 16 and can be set from 5 to 24 with "-" and "+".
 7. Press "Build", check the result and press "Use this". The previous registration is kept until then. The first time a new registration is used, building the solid model takes 5 to 10 seconds.
 8. Use the mouse normally for a few seconds; camera delay and mouse sensitivity are calibrated automatically.
 
 Repeat the setup after changing the camera, pad, mouse, lighting or exposure. Fixed exposure, white balance and focus are recommended.
+
+### Correct an outline by hand
+
+Use this when the line on a photo does not fit the mouse, while taking photos or in the last step.
+
+1. Click the photo and press "Correct outline".
+2. Drag the line onto the edge of the mouse. Nearby parts of the line move with it; scroll to change how much. Keep shadows and artwork outside.
+3. "Brighten" helps with dark pictures. "Undo" and "Original line" take changes back.
+4. Press "Done". This photo uses your line exactly as you draw it.
 
 ### Areas to leave out
 
@@ -154,6 +164,7 @@ Measured on a Ryzen 9 9900X and Radeon RX 9070 XT. The effect on game frame rate
 |---|---|
 | "A part needed for setup could not be loaded" | Extract the whole zip and install again. If that does not help, update the Microsoft Visual C++ Redistributable (x64) |
 | "No mouse found" | Check that the mouse is on the pad and not inside an area left out; adjust the light |
+| The outline does not fit the mouse | Click the photo, press "Correct outline" and drag the line |
 | "A hand is in the photo" without a hand | Click the photo and press "There is no hand: use this photo" |
 | Your hand stays visible in one place | Check whether that place is inside an area left out |
 | "Cannot be used" next to the VRM model | Check that the file is a VRM model |

@@ -5,7 +5,7 @@
 #include <cmath>
 #include <atomic>
 namespace hc {
-constexpr uint32_t MAGIC = 0x32434348, VERSION = 6, SLOTS = 12, SLOT_SIZE = 9u << 20, PIXELS = 512, MAXEX = 24, NHIST = 14, NRAW = 1u << 15, LX = 24, LY = 20;
+constexpr uint32_t MAGIC = 0x32434348, VERSION = 7, SLOTS = 12, SLOT_SIZE = 9u << 20, PIXELS = 512, MAXEX = 24, NHIST = 14, NRAW = 1u << 15, LX = 24, LY = 20;
 enum Cmd : uint32_t { CMD_NONE, CMD_EMPTY, CMD_PLACE, CMD_FINISH, CMD_CANCEL };
 enum Phase : uint32_t { P_NOPROFILE, P_RUN, P_EMPTY, P_PLACE, P_BUILD, P_ERROR };
 struct RawEv { double t, x, y; };                       // seconds, cumulative counts
@@ -17,6 +17,8 @@ struct Estimate {
 	double last_good, last_exact, lag;               // last_exact: wheel pattern seen, not just colour and outline
 	double A[4], w[2], b[2];                        // counts->px, sensor->anchor, turn per px
 	float gain[3], opacity, wt[MAXEX], bias[MAXEX][3];
+	float tone[6];                                  // live picture = tone[0..2] * picture as registered + tone[3..5] (BGR, 0..1)
+	float open, shift[2], spare;                    // exposure in seconds, 0 = not known; how far the camera has been knocked since the registration, work px
 	float light[LX * LY * 4];                       // BGR brightness by place, relative to gain and to the registered pad
 };
 struct Head {
@@ -28,6 +30,7 @@ struct Head {
 	Estimate est;
 	RawEv raw[NRAW];
 	std::atomic<uint32_t> want_clicks; std::atomic<uint64_t> click_n; ClickEv click[64];
+	std::atomic<uint32_t> lang;                     // language chosen in the filter: 1 Japanese, 2 English; 0 not said (tests): that of Windows
 };
 struct Slot {
 	std::atomic<uint64_t> seq;

@@ -19,6 +19,7 @@ EXPORTS
     obs_filter_get_parent
     obs_filter_get_target
     obs_find_module_file
+    obs_get_locale
     obs_get_module_binary_path
     obs_get_video_frame_time
     obs_leave_graphics

@@ -72,9 +72,14 @@ struct Grip {
 		float a = 0, b = 0; for (int x = xa; x < xb; x++) { a += z[x]; b += w[x]; } return b > 100 ? a / b : 0;
 	}
 	// s = share of the picture explained (0..1). p, th: first guess, v: motion during one picture, reach in px.
-	Meas find(const Matcher &m, const Shape &S, const cv::Mat &place, const Frame &f, cv::Vec3f gain, V2 p, double th, V2 v, int reach, int span)
+	// How long the shutter is open, as a share of the time between two pictures: now and then the next shorter or longer blur is tried as well,
+	// and taken from then on if it explains the pictures better.
+	int side = 1, votes[2] = {}; double sum[2] = {};
+	double next_expo() const { return EXPO + .25 * side; }
+	void vote(double now, double other) { const int i = side > 0; sum[i] += std::clamp(other - now, -.05, .05); if (++votes[i] >= 7) { if (sum[i] / votes[i] > .003) { EXPO = next_expo(); votes[0] = votes[1] = 0; sum[0] = sum[1] = 0; } else { votes[i] /= 2; sum[i] /= 2; } } side = -side; if (next_expo() < .2 || next_expo() > 1.05) side = -side; }
+	Meas find(const Matcher &m, const Shape &S, const cv::Mat &place, const Frame &f, cv::Vec3f gain, V2 p, double th, V2 v, int reach, int span, double expo = 0)
 	{
-		prepare(); const V2 b = v * (EXPO * std::min(1., 1500 / (len(v) + 1))); Meas q; q.s = -9; q.x = p.x; q.y = p.y; q.th = th; const int cx = cvRound(p.x / B), cy = cvRound(p.y / B), rad = reach / B, R = 42 + (int)(std::max(std::abs(b.x), std::abs(b.y)) / 2 / B) + rad; View w; view(m, S, place, f, gain, {cx - R, cy - R, 2 * R, 2 * R}, w); Planes o; split(w, o); const cv::Vec3f tn = tint(S, p);
+		if (expo <= 0) prepare(); const V2 b = v * ((expo > 0 ? expo : EXPO) * std::min(1., 1500 / (len(v) + 1))); Meas q; q.s = -9; q.x = p.x; q.y = p.y; q.th = th; const int cx = cvRound(p.x / B), cy = cvRound(p.y / B), rad = reach / B, R = 42 + (int)(std::max(std::abs(b.x), std::abs(b.y)) / 2 / B) + rad; View w; view(m, S, place, f, gain, {cx - R, cy - R, 2 * R, 2 * R}, w); Planes o; split(w, o); const cv::Vec3f tn = tint(S, p);
 		std::vector<std::pair<double, double>> A; cv::Mat best; int bi = 0, bj = 0, ba = 0; double top = -1e9; const double st = span / 2.; const int d = 2 * rad + 1;
 		auto turn = [&](double a) {
 			if (std::abs(a) > 60) return; Cells t; make(a, b, tn, t); cv::Mat u = cv::Mat::ones(d, d, CV_64F) * -1; double k = -1; int ti = 0, tj = 0; auto at = [&](int i, int j) { if (i < 0 || j < 0 || i >= d || j >= d) return; double &z = u.at<double>(j, i); if (z >= 0) return; z = score(o, t, cx + i - rad, cy + j - rad); if (z > k) { k = z; ti = i; tj = j; } };

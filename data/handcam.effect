@@ -13,6 +13,7 @@ uniform float2 src_size;
 uniform float3 mx; uniform float3 my;      // source px -> work px
 uniform float2 plate_size;
 uniform float3 gain;
+uniform float3 tone_a; uniform float3 tone_b;        // live picture = tone_a * as registered + tone_b
 uniform float2 mpos;   // never name a uniform like a struct member (pos, uv, col): OBS would then expect it in every pass
 uniform float opacity;
 uniform float3 wt;
@@ -110,7 +111,7 @@ float4 PS(V v) : TARGET
 	if (skin_cs.z > 0.5 && z.a > 0.0) { for (int i = 0; i < 12; i++) { float g = float(i) * 2.4; k += matte.SampleLevel(lin, v.uv + float2(cos(g), sin(g)) * (2.0 + 0.7 * float(i)) / src_size, 0).rg; } k /= 13.0; }   // close small holes
 	float live = skin_cs.z > 0.5 ? o * lerp(1.0 - k.x, smoothstep(0.30, 0.60, k.y), z.a) : max(bare, o);   // another picture: hide the real mouse, put only the hand on top
 	float keep = max(live, max(bg.a, quad(r.xy)));
-	return float4(lerp(z.rgb, image.Sample(lin, v.uv).rgb, keep), 1.0);
+	return float4(lerp(saturate(z.rgb * tone_a + tone_b), image.Sample(lin, v.uv).rgb, keep), 1.0);
 }
 // Where the camera sees the bare mouse. Judged by colour, not by comparing with the photo at the estimated pose,
 // so blur, lifting and small pose errors do no harm.
@@ -118,7 +119,7 @@ float4 PMatte(V v) : TARGET
 {
 	float3 r = float3(v.uv * src_size, 1.0);
 	float2 p = float2(dot(mx, r), dot(my, r));
-	float3 here = place.Sample(lin, p / plate_size).bgr; float3 pad = plate.Sample(lin, p / plate_size).rgb * here * gain; float3 f = image.Sample(lin, v.uv).rgb;
+	float3 here = place.Sample(lin, p / plate_size).bgr; float3 pad = plate.Sample(lin, p / plate_size).rgb * here * gain; float3 f = saturate((image.Sample(lin, v.uv).rgb - tone_b) / max(tone_a, float3(0.1, 0.1, 0.1)));
 	float4 z = scene(p, pad / gain, mpos, cs01, cs2f, 0.0); float3 m = shell * here * gain; float3 third = float3(0.3333, 0.3333, 0.3333);
 	float hue = length(f / max(length(f), 0.05) - m / max(length(m), 0.05)); float y = dot(f, third) / max(dot(m, third), 0.02);
 	float a = (1.0 - smoothstep(0.045, 0.10, hue)) * smoothstep(0.30, 0.45, y) * (1.0 - smoothstep(1.7, 2.4, y));

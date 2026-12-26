@@ -11,11 +11,12 @@ struct Calib {
 	// For each candidate delay solve [a -b; b a] and the sensor position w by robust least squares; keep the delay that fits best.
 	bool fit(const RawView &raw)
 	{
-		const int N = 4; const double pw = std::min(1., .1 + .1 * fits);      // the sensor never moves inside the mouse, so hold on to what is known
+		const double pw = std::min(1., .1 + .1 * fits);      // the sensor never moves inside the mouse, so hold on to what is known
 		 struct Pair { double t0, t1, dx, dy, th0, th1; }; std::vector<Pair> P;
-		for (size_t i = 0; i + N < h.size(); i++) { auto &a = h[i], &c = h[i + N]; if (a.ok && c.ok && c.t - a.t < .11 && c.t > a.t) P.push_back({a.t, c.t, c.x - a.x, c.y - a.y, a.th, c.th}); }
+		for (size_t i = 0, j = 0; i < h.size(); i++) { while (j < h.size() && h[j].t < h[i].t + .058) j++; if (j == h.size()) break; auto &a = h[i], &c = h[j]; if (a.ok && c.ok && c.t - a.t < .14) P.push_back({a.t, c.t, c.x - a.x, c.y - a.y, a.th, c.th}); }
 		std::vector<Pair> mv; for (auto &p : P) if (std::hypot(p.dx, p.dy) > 8 || len(raw.at(p.t1 - lag, false) - raw.at(p.t0 - lag, false)) > 60) mv.push_back(p);
-		if (mv.size() < 90) return false; double total = 0; for (auto &p : mv) total += std::hypot(p.dx, p.dy); total /= mv.size();
+		if (mv.size() < (h.size() > 1 && h.back().t - h.front().t > .024 * (h.size() - 1) ? 45u : 90u)) return false;      // a slow camera needs as long as a fast one, not as many pictures
+		 double total = 0; for (auto &p : mv) total += std::hypot(p.dx, p.dy); total /= mv.size();
 		double best = 1e9, close = 1e9, cl = lag, csol[4] = {}, sol[4] = {}, L0 = sure > 1 ? lag - .012 : -.02, L1 = sure > 1 ? lag + .012 : .25, bl = 0; std::vector<std::pair<double, double>> cost; std::vector<double> res(mv.size());
 		for (double L = L0; L <= L1 + 1e-9; L += .002) {
 			std::vector<V2> c(mv.size()); for (size_t i = 0; i < mv.size(); i++) c[i] = rot((mv[i].th0 + mv[i].th1) / 2, raw.at(mv[i].t1 - L, false) - raw.at(mv[i].t0 - L, false));

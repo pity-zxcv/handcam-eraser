@@ -12,7 +12,7 @@ struct Shape {
 	static float norm(const cv::Vec3f &v) { return std::sqrt(v.dot(v)); }
 	void init(const Profile &p, const Matcher &m)
 	{
-		ph.clear(); cache.clear(); halves.clear(); W = m.W / C; H = m.H / C; std::vector<cv::Vec3f> col; std::vector<float> top, bot;
+		ph.clear(); cache.clear(); halves.clear(); spectra.clear(); W = m.W / C; H = m.H / C; std::vector<cv::Vec3f> col; std::vector<float> top, bot;
 		for (auto &e : p.ex) {
 			cv::Mat im(e.img.h, e.img.w, CV_8UC4, (void *)e.img.d.data()); Photo q; cv::extractChannel(im, q.al, 3); cv::GaussianBlur(q.al, q.al, {0, 0}, 3); q.at = {e.ax, e.ay}; q.c = {e.cx, e.cy}; q.th = e.th; std::vector<float> v[3]; float a = 1e9f, b = -1e9f;
 			for (int y = 0; y < im.rows; y += 4) for (int x = 0; x < im.cols; x += 4) { auto z = im.at<cv::Vec4b>(y, x); if (z[3] > 250) for (int i = 0; i < 3; i++) v[i].push_back(z[i]); if (z[3] > 128) { float u = (float)rot(-e.th, {x - e.cx, y - e.cy}).y; a = std::min(a, u); b = std::max(b, u); } }
@@ -26,6 +26,7 @@ struct Shape {
 		field = cv::Mat(LY, LX, CV_32FC3, cv::Scalar::all(1)); seen = cv::Mat::zeros(LY, LX, CV_32F); fine = cv::Mat(H, W, CV_32FC3, cv::Scalar::all(1));
 		area = (float)std::max(1., cv::sum(tpl((int)nearest({m.W / 2., m.H / 2.}, 0), 0).in)[0]);
 	}
+	void dark_again() { std::lock_guard<std::mutex> lock(mu); field = cv::Mat(LY, LX, CV_32FC3, cv::Scalar::all(1)); seen = cv::Mat::zeros(LY, LX, CV_32F); fine = cv::Mat(H, W, CV_32FC3, cv::Scalar::all(1)); }      // nothing known about the light
 	cv::Mat light_now() { std::lock_guard<std::mutex> lock(mu); return fine; }
 	// light in one part of the pad relative to the registered picture; false when something lies on it
 	bool cell(const Matcher &m, const Frame &f, cv::Vec3f gain, int x, int y, cv::Vec3f &r) const
@@ -73,6 +74,8 @@ struct Shape {
 			float k = s.dot(b) / std::max(b.dot(b), .01f), res = norm(s - b * k), diff = norm(s - b), hue = norm(s * (1 / std::max(norm(s), .05f)) - l * (1 / std::max(norm(l), .05f))), lum = (s[0] + s[1] + s[2]) / std::max(l[0] + l[1] + l[2], .05f);
 			float sh = k < 1.05f ? (1 - ss(.03f, .07f, res)) * ss(.18f, .28f, k) : 0; Cell o; o.mouse = ss(.35f, .65f, (1 - ss(.03f, .09f, hue)) * ss(.45f, .62f, lum) * (1 - ss(1.7f, 2.4f, lum)) * ss(.05f, .12f, diff) * ss(.30f, .55f, diff / std::max(norm(l - b), .05f)) * (k < .97f ? 1 - sh : 1)); o.clear = 1 - ss(.03f, .08f, diff); o.shade = sh; return o;
 	}
+	// 0..1: is the bare mouse seen at this very point? .5 where the pad has about the same colour.
+	double is_mouse(const Matcher &m, const Frame &f, cv::Vec3f gain, const cv::Mat &place, V2 p) const { const int X = (int)std::floor(p.x / C), Y = (int)std::floor(p.y / C); if (X < 0 || Y < 0 || X >= W || Y >= H) return .5; const double w = std::clamp(2. * weight.at<float>(Y, X), 0., 1.); return w > 0 ? w * look(m, f, gain, place, X, Y, p.x, p.y, 1).mouse + (1 - w) * .5 : .5; }
 	// mouse = bare mouse seen here; sum = that minus pad seen here (a hand counts for neither)
 	void classes(const Matcher &m, const Frame &f, cv::Vec3f gain, cv::Rect r, cv::Mat &mouse, cv::Mat &sum)
 	{
@@ -103,15 +106,18 @@ struct Shape {
 		Meas o; o.s = -9; const int Q = 2 * C, n = N / 2 + 1, w = W / 2, h = H / 2, pad = n / 2 + 1; const cv::Mat place = light_now(); cv::Mat b = cv::Mat::zeros(h + 2 * pad, w + 2 * pad, CV_32F), s = b.clone();
 		Matcher::each(6, true, [&](size_t part) { for (int y = h * (int)part / 6; y < h * ((int)part + 1) / 6; y++) for (int x = 0; x < w; x++) { int X = 2 * x + 1, Y = 2 * y + 1; float g = weight.at<float>(Y, X); if (g < 0) continue; Cell c = look(m, f, gain, place, X, Y, x * Q + C, y * Q + C, 4); b.at<float>(y + pad, x + pad) = c.mouse; s.at<float>(y + pad, x + pad) = c.mouse - g * std::max(c.clear, .2f * c.shade); } });
 		const int k = m.coarse[0]; const Tpl *T[9]; for (int i = 0; i < 9; i++) T[i] = &half(k, -44 + 11 * i); Meas O[9];
-		Matcher::each(9, true, [&](size_t ai) {
-			const int a = -44 + 11 * (int)ai; const Tpl &t = *T[ai]; Meas &o = O[ai]; o.s = -9; cv::Mat u, v; cv::matchTemplate(s, t.in, u, cv::TM_CCORR); cv::matchTemplate(b, t.rim, v, cv::TM_CCORR); u = (u - 1.5 * v) * (4 / area); V2 r = rot(a, mid);
+		// all angles look at the same two pictures: these are transformed once, the templates only the first time
+		const cv::Size z(cv::getOptimalDFTSize(s.cols), cv::getOptimalDFTSize(s.rows)); auto spec = [&](const cv::Mat &a) { cv::Mat p = cv::Mat::zeros(z, CV_32F), o; a.copyTo(p(cv::Rect(0, 0, a.cols, a.rows))); cv::dft(p, o, 0, a.rows); return o; };
+		if (spectra.empty() || spec_size != z) { spec_size = z; spectra.clear(); for (int i = 0; i < 9; i++) spectra.push_back({spec(T[i]->in), spec(T[i]->rim)}); } cv::Mat fs, fb; Matcher::each(2, true, [&](size_t i) { (i ? fb : fs) = spec(i ? b : s); });
+		Matcher::each(5, true, [&](size_t part) { for (int ai = (int)part; ai < 9; ai += 5) {
+			const int a = -44 + 11 * ai; Meas &o = O[ai]; o.s = -9; cv::Mat u, v; cv::mulSpectrums(fs, spectra[ai].in, u, 0, true); cv::mulSpectrums(fb, spectra[ai].rim, v, 0, true); u -= 1.5 * v; cv::dft(u, u, cv::DFT_INVERSE | cv::DFT_REAL_OUTPUT | cv::DFT_SCALE, s.rows - n + 1); u = u(cv::Rect(0, 0, s.cols - n + 1, s.rows - n + 1)) * (4 / area); V2 r = rot(a, mid);
 			for (int j = 0; j < u.rows; j++) for (int i = 0; i < u.cols; i++) { float z = u.at<float>(j, i); if (z <= o.s) continue; V2 q{(i + n / 2 - pad + .5) * Q - r.x, (j + n / 2 - pad + .5) * Q - r.y}; z -= .003f * (float)std::max(0., lean(q, a) - 8); if (z > o.s) { o.s = z; o.x = q.x; o.y = q.y; o.th = a; o.k = k; } }
-		});
+		} });
 		for (auto &z : O) if (z.s > o.s) o = z; return o;
 	}
 	// 0..1: how well a mouse at this place would stand out from the pad (0 also outside the picture)
 	double contrast(V2 p, double th) const { V2 c = p + rot(th, mid); double w = 0; int n = 0; for (int y = -20; y <= 20; y += 4) for (int x = -10; x <= 10; x += 4, n++) { int X = (int)std::floor(c.x / C) + x, Y = (int)std::floor(c.y / C) + y; if (X >= 0 && Y >= 0 && X < W && Y < H) w += std::max(0.f, weight.at<float>(Y, X)); } return w / n; }
-	std::map<int, Tpl> halves;
+	std::map<int, Tpl> halves; std::vector<Tpl> spectra; cv::Size spec_size;
 	const Tpl &half(int k, int a) { auto it = halves.find(k * 1000 + a); if (it != halves.end()) return it->second; const Tpl &z = tpl(k, a); Tpl t; int n = N / 2 + 1; cv::Matx23d w(2, 0, .5, 0, 2, .5); cv::warpAffine(z.in, t.in, w, {n, n}, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP); cv::warpAffine(z.rim, t.rim, w, {n, n}, cv::INTER_LINEAR | cv::WARP_INVERSE_MAP); return halves[k * 1000 + a] = t; }
 	// Best pose within rad cells of p. s = share of the outline explained; about 0.2 or more for a gripped mouse, near 0 elsewhere.
 	Meas fit(const Matcher &m, const Frame &f, cv::Vec3f gain, V2 p, double th, int rad, int span, int step, double pen)
