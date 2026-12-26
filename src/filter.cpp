@@ -42,6 +42,7 @@ struct Filter {
 	float hand = 0, arm = 0, vscale = 1; int vec = 0; float op = 0; double img_t = 0, tnow = 0; gs_texture_t *place = nullptr; struct Cross { int mode = 0; double x = 200, y = 200, w = 3, gap = 0, edge = 2, dot = 0; float a = 1; uint32_t rgb = 0xFFFFFF, rim = 0; } cross; double keep_s = .35; std::string skin_path; gs_texture_t *skin = nullptr; float skin_size = 1; gs_texrender_t *live = nullptr, *m1 = nullptr, *m2 = nullptr; std::deque<Dot> trail; V2 vel, tip, smear;
 	Arm vr; Grip grip; bool vr_on = false, vr_set = true, vr_click = true, vr_ok = false; double vr_t = 0, vr_light = 1; uint64_t vr_no = 0;   // 3D arm of a VRM model
 	int lang = 0;      // 0 as OBS, 1 Japanese, 2 English
+	int lang_seen = 0; std::string old_words; // the status in the former language: refreshed once more when the tracker has written the next one
 	Head *head() { return (Head *)mem; }
 };
 static double now_s() { return os_gettime_ns() * 1e-9; }
@@ -251,6 +252,8 @@ static void f_tick(void *d, float)
 	if (now - f->launched > 5 && (!f->proc || WaitForSingleObject(f->proc, 0) == WAIT_OBJECT_0)) { DWORD c = 0; if (f->proc) { GetExitCodeProcess(f->proc, &c); CloseHandle(f->proc); f->proc = nullptr; } LOG(LOG_WARNING, "tracker exited (%lu), restarting: %s", c, h->status); start_tracker(f); }
 	if (h->profile_gen != f->gen) { f->gen = h->profile_gen; load_profile(f); f->sure = 0; }
 	uint32_t ph = h->phase, pl = h->placed; if ((ph != f->ph || pl != f->placed) && now - f->refreshed > .3) { f->ph = ph; f->placed = pl; f->refreshed = now; obs_source_update_properties(f->ctx); }
+	if (f->lang != f->lang_seen) { f->lang_seen = f->lang; f->old_words = h->status; }
+	if (!f->old_words.empty() && now - f->refreshed > .3 && f->old_words != h->status) { f->old_words.clear(); f->refreshed = now; obs_source_update_properties(f->ctx); }
 	if (now - f->logged > 60) { if (f->logged) LOG(LOG_INFO, "drawn %llu, without mouse %llu, %s", f->drawn, f->blank, h->status); f->logged = now; f->drawn = f->blank = 0; }
 }
 static void f_render(void *d, gs_effect_t *)
